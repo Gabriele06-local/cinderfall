@@ -116,6 +116,11 @@ export function waveClearBonus(wave: number): number {
   return 250 * wave;
 }
 
+/** Score bonus granted when the exit portal is reached in a procedural campaign level. */
+export function levelClearBonus(level: number): number {
+  return 300 * Math.max(1, Math.floor(level));
+}
+
 export function waveFromScore(_score: number, fallbackWave: number): number {
   return Math.max(1, fallbackWave);
 }

@@ -13,9 +13,11 @@ let game: Game | null = null;
 
 const ui = new UI(
   {
-    onPlay: () => game?.startRun(),
+    onPlay: () => game?.startCampaign(),
+    onArena: () => game?.startArena(),
     onResume: () => game?.resume(),
-    onRestart: () => game?.startRun(),
+    onRestart: () => game?.restartCurrent(),
+    onNextLevel: () => game?.startNextLevel(),
     onMenu: () => game?.enterMenu(),
     onPause: () => game?.pause(),
     onToggleAudio: () => game?.toggleAudio(),
@@ -35,7 +37,12 @@ async function boot(): Promise<void> {
     // Debug / QA hooks (not used by regular gameplay).
     (window as unknown as Record<string, unknown>).__cinderfall = {
       game: instance,
-      start: () => instance.debugStart(),
+      start: () => instance.startArena(),
+      campaign: () => instance.startCampaign(),
+      arena: () => instance.startArena(),
+      level: (n: number) => instance.debugStartLevel(n),
+      next: () => instance.startNextLevel(),
+      restart: () => instance.restartCurrent(),
       menu: () => instance.enterMenu(),
       state: () => instance.getDebugState(),
       spawn: (kind: EnemyKind, x?: number, z?: number, boss = false) => instance.debugSpawn(kind, x, z, boss),
@@ -43,7 +50,9 @@ async function boot(): Promise<void> {
       killAll: () => instance.debugKillAll(),
       setScore: (v: number) => instance.debugSetScore(v),
       look: (yaw: number, pitch: number) => instance.debugLook(yaw, pitch),
+      teleport: (x: number, z: number) => instance.debugTeleport(x, z),
       cycleQuality: () => instance.debugCycleQuality(),
+      fullscreen: () => instance.toggleFullscreen(),
     };
 
     ui.syncSettings(instance.settings);

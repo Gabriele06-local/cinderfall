@@ -458,7 +458,8 @@ export class AudioEngine {
   }
 
   // ============================================================ weapon / player sfx
-  shootPulse(): void {
+  /** AR-9 Assault Rifle: tight, punchy automatic pulse with a fast transient. */
+  shootAssault(): void {
     if (!this.ready()) return;
     const t = this.now();
     const pitch = 0.95 + Math.random() * 0.1;
@@ -467,13 +468,31 @@ export class AudioEngine {
     this.tone('square', 230 * pitch, 90, t, 0.06, 0.045, this.sfxBus);
   }
 
-  shootScatter(): void {
+  /** SG-12 Shotgun: wide low boom with rattling pellet crack. */
+  shootShotgun(): void {
     if (!this.ready()) return;
     const t = this.now();
     this.tone('sine', 155, 38, t, 0.24, 0.34, this.sfxBus);
     this.tone('sawtooth', 420, 70, t, 0.16, 0.11, this.sfxBus, 'lowpass', 1200, 1);
     this.noise(t, 0.28, 0.32, this.sfxBus, 'lowpass', 1700, 130, 0.7);
     this.noise(t, 0.06, 0.12, this.sfxBus, 'highpass', 2800, 4200, 0.7);
+  }
+
+  /** SR-7 Sniper Rifle: supersonic crack, sub-bass thump and delayed bolt cycle. */
+  shootSniper(): void {
+    if (!this.ready()) return;
+    const t = this.now();
+    this.noise(t, 0.07, 0.34, this.sfxBus, 'highpass', 2000, 5600, 0.7);
+    this.tone('sawtooth', 1150, 110, t, 0.12, 0.24, this.sfxBus, 'lowpass', 3600, 1.6);
+    this.tone('sine', 175, 34, t, 0.38, 0.52, this.sfxBus);
+    this.noise(t, 0.65, 0.3, this.sfxBus, 'lowpass', 2600, 130, 0.8);
+    this.noise(t + 0.03, 0.38, 0.11, this.sfxBus, 'bandpass', 760, 280, 1.1);
+    // Bolt-action mechanical cycle.
+    this.noise(t + 0.36, 0.05, 0.1, this.sfxBus, 'bandpass', 1900, 1100, 5);
+    this.tone('square', 240, 310, t + 0.38, 0.055, 0.045, this.sfxBus, 'lowpass', 1500, 1);
+    this.noise(t + 0.56, 0.06, 0.12, this.sfxBus, 'bandpass', 1400, 2600, 4);
+    this.tone('triangle', 420, 620, t + 0.57, 0.07, 0.05, this.sfxBus);
+    this.noise(t + 0.74, 0.045, 0.09, this.sfxBus, 'bandpass', 2400, 1500, 5);
   }
 
   empty(): void {
@@ -483,16 +502,31 @@ export class AudioEngine {
     this.tone('square', 160, 120, t, 0.04, 0.035, this.sfxBus);
   }
 
-  reload(): void {
+  /** Magazine reload with distinct mechanical timing for assault rifle and sniper rifle. */
+  reload(kind: 'assault' | 'sniper' = 'assault', duration = 1.05): void {
     if (!this.ready()) return;
     const t = this.now();
+    if (kind === 'sniper') {
+      const s = duration / 1.6;
+      this.noise(t, 0.05, 0.1, this.sfxBus, 'bandpass', 1700, 900, 4);
+      this.tone('square', 190, 260, t + 0.02, 0.06, 0.04, this.sfxBus);
+      this.noise(t + 0.2 * s, 0.06, 0.11, this.sfxBus, 'bandpass', 2100, 1200, 5);
+      this.tone('sine', 250, 180, t + 0.42 * s, 0.16, 0.05, this.sfxBus);
+      this.noise(t + 0.84 * s, 0.075, 0.13, this.sfxBus, 'bandpass', 2600, 1400, 5);
+      this.tone('square', 230, 340, t + 0.88 * s, 0.06, 0.05, this.sfxBus);
+      this.noise(t + 1.2 * s, 0.05, 0.11, this.sfxBus, 'bandpass', 1900, 1100, 5);
+      this.tone('square', 250, 310, t + 1.24 * s, 0.055, 0.045, this.sfxBus, 'lowpass', 1600, 1);
+      this.tone('triangle', 420, 780, t + 1.38 * s, 0.15, 0.065, this.sfxBus);
+      return;
+    }
+    const s = duration / 1.05;
     this.noise(t, 0.05, 0.1, this.sfxBus, 'bandpass', 1700, 900, 4);
     this.tone('square', 190, 260, t + 0.02, 0.06, 0.04, this.sfxBus);
-    this.tone('sine', 300, 620, t + 0.3, 0.32, 0.055, this.sfxBus);
-    this.noise(t + 0.52, 0.07, 0.12, this.sfxBus, 'bandpass', 2600, 1500, 5);
-    this.tone('square', 240, 330, t + 0.56, 0.05, 0.045, this.sfxBus);
-    this.tone('triangle', 520, 880, t + 0.86, 0.16, 0.07, this.sfxBus);
-    this.noise(t + 0.96, 0.05, 0.09, this.sfxBus, 'bandpass', 2800, 3600, 4);
+    this.tone('sine', 300, 620, t + 0.3 * s, 0.32 * s, 0.055, this.sfxBus);
+    this.noise(t + 0.52 * s, 0.07, 0.12, this.sfxBus, 'bandpass', 2600, 1500, 5);
+    this.tone('square', 240, 330, t + 0.56 * s, 0.05, 0.045, this.sfxBus);
+    this.tone('triangle', 520, 880, t + 0.86 * s, 0.16 * s, 0.07, this.sfxBus);
+    this.noise(t + 0.96 * s, 0.05, 0.09, this.sfxBus, 'bandpass', 2800, 3600, 4);
   }
 
   switchWeapon(): void {

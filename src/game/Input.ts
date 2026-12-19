@@ -19,9 +19,16 @@ export class Input {
   enabled = false;
   locked = false;
   firing = false;
+  /** Mouse (RMB) aim state. Touch aim is tracked separately so both can coexist. */
   aiming = false;
   private fallbackLook = false;
   private sensitivity = 1;
+  private touchAiming = false;
+  private aimPointer: number | null = null;
+
+  isAiming(): boolean {
+    return this.aiming || this.touchAiming;
+  }
 
   private readonly keys = new Set<string>();
   private lookDX = 0;
@@ -43,6 +50,7 @@ export class Input {
   private readonly touchFire = document.getElementById('btn-touch-fire')!;
   private readonly touchDash = document.getElementById('btn-touch-dash')!;
   private readonly touchSwitch = document.getElementById('btn-touch-switch')!;
+  private readonly touchAim = document.getElementById('btn-touch-aim')!;
   private readonly canvas: HTMLCanvasElement;
 
   constructor(canvas: HTMLCanvasElement, touch: boolean, private readonly cb: InputCallbacks) {
@@ -50,6 +58,7 @@ export class Input {
     this.touch = touch;
     this.bindKeyboard();
     this.bindMouse();
+    this.bindZoomGuards();
     this.bindTouch();
   }
 
@@ -66,6 +75,9 @@ export class Input {
     this.keys.clear();
     this.firing = false;
     this.aiming = false;
+    this.touchAiming = false;
+    this.aimPointer = null;
+    this.touchAim.classList.remove('is-pressed');
     this.lookDX = 0;
     this.lookDY = 0;
     this.resetStick();
@@ -121,7 +133,7 @@ export class Input {
 
   /** Returns accumulated look delta already scaled to radians. */
   consumeLook(): { dx: number; dy: number } {
-    const scale = (this.touch ? 0.0054 : 0.0022) * this.sensitivity * (this.aiming ? 0.62 : 1);
+    const scale = (this.touch ? 0.0054 : 0.0022) * this.sensitivity * (this.isAiming() ? 0.62 : 1);
     const dx = this.lookDX * scale;
     const dy = this.lookDY * scale;
     this.lookDX = 0;
@@ -165,11 +177,15 @@ export class Input {
         return;
       }
       if (e.code === 'Digit1') {
-        if (!e.repeat) this.cb.onWeaponSwitch('pulse');
+        if (!e.repeat) this.cb.onWeaponSwitch('assault');
         return;
       }
       if (e.code === 'Digit2') {
-        if (!e.repeat) this.cb.onWeaponSwitch('scatter');
+        if (!e.repeat) this.cb.onWeaponSwitch('shotgun');
+        return;
+      }
+      if (e.code === 'Digit3') {
+        if (!e.repeat) this.cb.onWeaponSwitch('sniper');
         return;
       }
       if (e.code === 'KeyQ') {
@@ -242,11 +258,38 @@ export class Input {
     document.addEventListener('contextmenu', (e) => {
       if (this.enabled) e.preventDefault();
     });
-    this.canvas.addEventListener('wheel', (e) => {
+  }
+
+  /**
+   * Blocks accidental browser zoom (double tap/click, pinch, Safari gesture events, multi-touch, wheel)
+   * ONLY while gameplay is active (or over game surfaces). Menus keep their native accessibility zoom.
+   */
+  private bindZoomGuards(): void {
+    const shouldBlockGesture = (target: EventTarget | null): boolean => {
+      if (this.enabled) return true;
+      const el = target as Element | null;
+      return !!el && typeof el.closest === 'function' && !!el.closest('#game-canvas, #hud, #touch-controls');
+    };
+    const blockZoomGesture = (e: Event) => {
+      if (e.cancelable && shouldBlockGesture(e.target)) e.preventDefault();
+    };
+    for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
+      document.addEventListener(type, blockZoomGesture, { passive: false });
+    }
+    document.addEventListener('dblclick', blockZoomGesture, { passive: false });
+    // Multi-touch gestures on Safari/iOS over gameplay surfaces must not zoom the page.
+    const blockTouchZoom = (e: TouchEvent) => {
+      if (e.cancelable && e.touches.length > 1 && shouldBlockGesture(e.target)) e.preventDefault();
+    };
+    document.addEventListener('touchmove', blockTouchZoom, { passive: false });
+    // In-game: wheel never scrolls/zooms the page (also blocks Ctrl+wheel pinch zoom).
+    // Desktop only: wheel cycles weapons; hybrid touch devices only block zoom.
+    const wheel = (e: WheelEvent) => {
       if (!this.enabled) return;
       e.preventDefault();
-      if (e.deltaY !== 0) this.cb.onWeaponSwitch('cycle');
-    }, { passive: false });
+      if (!this.touch && !e.ctrlKey && e.deltaY !== 0) this.cb.onWeaponSwitch('cycle');
+    };
+    window.addEventListener('wheel', wheel, { passive: false });
   }
 
   private bindTouch(): void {
@@ -339,6 +382,26 @@ export class Input {
     };
     tap(this.touchDash, () => this.cb.onDashPressed());
     tap(this.touchSwitch, () => this.cb.onWeaponSwitch('cycle'));
+
+    // ---- hold-to-aim button (sniper scope / spread tightening)
+    const aimDown = (e: PointerEvent) => {
+      if (!this.enabled) return;
+      e.preventDefault();
+      this.aimPointer = e.pointerId;
+      this.touchAiming = true;
+      this.touchAim.classList.add('is-pressed');
+      try { this.touchAim.setPointerCapture(e.pointerId); } catch { /* noop */ }
+    };
+    const aimUp = (e: PointerEvent) => {
+      if (this.aimPointer !== null && e.pointerId !== this.aimPointer) return;
+      this.aimPointer = null;
+      this.touchAiming = false;
+      this.touchAim.classList.remove('is-pressed');
+    };
+    this.touchAim.addEventListener('pointerdown', aimDown);
+    this.touchAim.addEventListener('pointerup', aimUp);
+    this.touchAim.addEventListener('pointercancel', aimUp);
+    this.touchAim.addEventListener('lostpointercapture', aimUp);
   }
 
   private updateStick(cx: number, cy: number): void {

@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "CINDERFALL — arena FPS arcade 3D con asset Blender e rendering Three.js, per desktop e mobile.",
+  "description": "CINDERFALL — FPS arcade 3D con campagna procedurale, Arena Infinita e 3 armi, per desktop e mobile.",
   "scripts": {
     "dev": "vite --host",
     "build": "vite build",

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { GameTextures } from './assets';
+import type { GlowPalette } from './level/themes';
 
 export type Palette = 'ember' | 'cyan' | 'violet' | 'heal' | 'white';
 
@@ -295,8 +296,8 @@ export class Effects {
     p.drag = drag; p.gravity = gravity; p.fadeIn = 0.02;
   }
 
-  /** Emit flame tongues from the four arena braziers. Call every frame with dt. */
-  emitBraziers(points: THREE.Vector3[], dt: number): void {
+  /** Emit fire tongues / energy embers from the active accent nodes. Call every frame with dt. */
+  emitBraziers(points: THREE.Vector3[], dt: number, palette: GlowPalette = 'ember'): void {
     const rates = this.lowPower ? [9, 9, 9, 9] : [15, 15, 15, 15];
     for (let i = 0; i < 4 && i < points.length; i++) {
       this.flameAcc[i] += dt * rates[i];
@@ -309,13 +310,13 @@ export class Effects {
           origin.x + Math.cos(a) * r, origin.y - 0.5 + Math.random() * 0.16, origin.z + Math.sin(a) * r,
           (Math.random() - 0.5) * 0.35 - Math.cos(a) * 0.25, 1.3 + Math.random() * 1.7, (Math.random() - 0.5) * 0.35 - Math.sin(a) * 0.25,
           0.45 + Math.random() * 0.5, 0.72, 0.12,
-          Math.random() > 0.45 ? 'ember' : 'white', 0.6, -0.4, 0.95,
+          Math.random() > 0.45 ? palette : 'white', 0.6, -0.4, 0.95,
         );
         if (Math.random() < 0.16) {
           this.emit(
             origin.x, origin.y - 0.2, origin.z,
             (Math.random() - 0.5) * 1.8, 1.6 + Math.random() * 2.2, (Math.random() - 0.5) * 1.8,
-            0.7 + Math.random() * 0.6, 0.14, 0.04, 'ember', 0.4, 0.8, 1.2,
+            0.7 + Math.random() * 0.6, 0.14, 0.04, palette, 0.4, 0.8, 1.2,
           );
         }
       }

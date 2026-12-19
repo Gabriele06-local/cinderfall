@@ -1,5 +1,6 @@
 export type EnemyKind = 'stalker' | 'warden' | 'colossus';
-export type WeaponId = 'pulse' | 'scatter';
+export type WeaponId = 'assault' | 'shotgun' | 'sniper';
+export const WEAPON_ORDER: WeaponId[] = ['assault', 'shotgun', 'sniper'];
 export type QualityMode = 'auto' | 'high' | 'medium' | 'low';
 
 export interface Settings {
@@ -11,7 +12,9 @@ export interface Settings {
 export interface WeaponConfig {
   id: WeaponId;
   name: string;
+  /** Short label used in compact HUD elements and on the mobile weapon switch button. */
   short: string;
+  tab: string;
   modelKey: string;
   automatic: boolean;
   fireInterval: number;
@@ -34,7 +37,11 @@ export interface WeaponConfig {
   kickBack: number;
   kickRot: number;
   tracerColor: string;
-  audioName: 'pulse' | 'scatter';
+  tracerWidth: number;
+  aimFov: number;
+  /** Extra enemies a single bullet can pass through. */
+  pierce: number;
+  audioName: 'assault' | 'shotgun' | 'sniper';
 }
 
 export interface EnemyConfig {
@@ -127,11 +134,12 @@ export const PLAYER = {
 };
 
 export const WEAPONS: Record<WeaponId, WeaponConfig> = {
-  pulse: {
-    id: 'pulse',
-    name: 'VX-9 PULSE',
-    short: 'PULSE',
-    modelKey: 'weapon_pulse',
+  assault: {
+    id: 'assault',
+    name: 'AR-9 ASSAULT RIFLE',
+    short: 'ASSAULT',
+    tab: 'ASSAULT',
+    modelKey: 'weapon_assault',
     automatic: true,
     fireInterval: 0.086,
     damage: 16,
@@ -153,35 +161,74 @@ export const WEAPONS: Record<WeaponId, WeaponConfig> = {
     kickBack: 0.05,
     kickRot: 0.032,
     tracerColor: '#79efff',
-    audioName: 'pulse',
+    tracerWidth: 0.028,
+    aimFov: 56,
+    pierce: 0,
+    audioName: 'assault',
   },
-  scatter: {
-    id: 'scatter',
-    name: 'BR-6 BREACHER',
-    short: 'BREACHER',
-    modelKey: 'weapon_scatter',
+  shotgun: {
+    id: 'shotgun',
+    name: 'SG-12 SHOTGUN',
+    short: 'SHOTGUN',
+    tab: 'SHOTGUN',
+    modelKey: 'weapon_shotgun',
     automatic: true,
-    fireInterval: 0.54,
-    damage: 15,
-    pellets: 7,
-    spreadHip: 0.064,
-    spreadAim: 0.045,
+    fireInterval: 0.6,
+    damage: 13,
+    pellets: 8,
+    spreadHip: 0.068,
+    spreadAim: 0.048,
     spreadBloom: 0.012,
     maxBloom: 0.028,
     critMult: 1.7,
     magazine: 6,
     reloadTime: 0,
     rechargeInterval: 2.85,
-    falloffStart: 9,
-    falloffEnd: 30,
-    falloffMin: 0.42,
-    range: 48,
-    recoilPitch: 0.052,
+    falloffStart: 8,
+    falloffEnd: 28,
+    falloffMin: 0.38,
+    range: 46,
+    recoilPitch: 0.054,
     recoilYaw: 0.016,
     kickBack: 0.15,
     kickRot: 0.1,
     tracerColor: '#ffb55c',
-    audioName: 'scatter',
+    tracerWidth: 0.02,
+    aimFov: 66,
+    pierce: 0,
+    audioName: 'shotgun',
+  },
+  sniper: {
+    id: 'sniper',
+    name: 'SR-7 SNIPER RIFLE',
+    short: 'SNIPER',
+    tab: 'SNIPER',
+    modelKey: 'weapon_sniper',
+    automatic: true,
+    fireInterval: 1.05,
+    damage: 115,
+    pellets: 1,
+    spreadHip: 0.04,
+    spreadAim: 0.00015,
+    spreadBloom: 0.012,
+    maxBloom: 0.022,
+    critMult: 2.5,
+    magazine: 5,
+    reloadTime: 1.6,
+    rechargeInterval: 0,
+    falloffStart: 90,
+    falloffEnd: 140,
+    falloffMin: 0.75,
+    range: 140,
+    recoilPitch: 0.085,
+    recoilYaw: 0.02,
+    kickBack: 0.24,
+    kickRot: 0.095,
+    tracerColor: '#ffe0a0',
+    tracerWidth: 0.06,
+    aimFov: 26,
+    pierce: 1,
+    audioName: 'sniper',
   },
 };
 
@@ -254,6 +301,7 @@ export const WAVE = {
 export const STORAGE_KEYS = {
   settings: 'cinderfall.settings.v1',
   records: 'cinderfall.records.v1',
+  campaign: 'cinderfall.campaign.v1',
 };
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -267,4 +315,20 @@ export interface Records {
   bestWave: number;
   totalKills: number;
   runs: number;
+}
+
+export interface CampaignProgress {
+  version: 1;
+  /** Highest level reached (next level to play after the last completed one). */
+  currentLevel: number;
+  /** Level whose layout is described by levelSeed (the checkpoint to resume). */
+  checkpointLevel: number;
+  levelSeed: number;
+  unlockedLevel: number;
+  totalScore: number;
+  totalKills: number;
+  bossesDefeated: number;
+  /** Best score achieved in each level, keyed by level number. */
+  bestLevelScores: Record<string, number>;
+  updatedAt: number;
 }

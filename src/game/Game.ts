@@ -3,18 +3,26 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
-import { ARENA, ENEMIES, PLAYER, WAVE } from './config';
-import type { EnemyKind, Records, Settings, WeaponConfig } from './config';
+import { ARENA, ENEMIES, PLAYER, WAVE, WEAPONS } from './config';
+import type { CampaignProgress, EnemyKind, Records, Settings, WeaponConfig } from './config';
 import { loadAssets } from './assets';
 import type { LoadedAssets } from './assets';
 import {
-  comboMultiplier, getWavePlan, killScore, waveClearBonus,
+  comboMultiplier, getWavePlan, killScore, levelClearBonus, waveClearBonus,
 } from './balance';
 import type { WavePlan } from './balance';
 import {
-  clamp, formatScore, rayVerticalCylinder,
+  clamp, formatScore,
 } from './math';
-import { loadRecords, loadSettings, nextQuality, saveRecords, saveSettings } from './storage';
+import {
+  createEmptyCampaign, loadCampaign, loadRecords, loadSettings, nextQuality, saveCampaign, saveRecords, saveSettings,
+} from './storage';
+import { ArenaCollision, LevelCollision } from './collision';
+import type { CollisionWorld } from './collision';
+import { generateLevel, makeLevelSeed } from './level/generator';
+import { getTheme } from './level/themes';
+import type { LevelPlan, UnitSpawn } from './level/types';
+import { LevelRuntime } from './level/LevelRuntime';
 import { UI } from './UI';
 import { AudioEngine } from './AudioEngine';
 import { Effects } from './Effects';
@@ -28,8 +36,9 @@ import type { Enemy } from './Enemies';
 import { ProjectileSystem } from './Projectiles';
 import { PickupSystem } from './Pickups';
 
-type Mode = 'loading' | 'menu' | 'playing' | 'paused' | 'dying' | 'gameover';
+type Mode = 'loading' | 'menu' | 'playing' | 'paused' | 'dying' | 'gameover' | 'levelcomplete';
 type WaveState = 'combat' | 'cleared';
+type GameMode = 'arena' | 'level';
 
 const FinishShader = {
   name: 'FinishShader',
@@ -258,6 +267,23 @@ export class Game {
   private readonly projectiles: ProjectileSystem;
   private readonly enemies: EnemyManager;
   private readonly pickups: PickupSystem;
+  private readonly levelRuntime: LevelRuntime;
+
+  // mode / campaign / level state
+  private gameMode: GameMode = 'arena';
+  private campaign: CampaignProgress = createEmptyCampaign();
+  private collisionWorld: CollisionWorld = new ArenaCollision();
+  private levelPlan: LevelPlan | null = null;
+  private levelIndex = 1;
+  private levelSeed = 0;
+  private levelGroupIndex = 0;
+  private levelGroupTimer = 0;
+  private levelExitActive = false;
+  private levelStartTime = 0;
+  private levelStartScore = 0;
+  private levelPrevBest = 0;
+  private fullscreenPseudo = false;
+  private lastNativeFullscreen = false;
 
   // wave / run state
   private waveNumber = 1;
@@ -330,6 +356,8 @@ export class Game {
       brazierLights: this.isTouch ? 2 : 4,
     };
     this.world = new World(renderer, assets, quality);
+    this.levelRuntime = new LevelRuntime(this.world.scene, assets.textures, assets.kit);
+    this.campaign = loadCampaign();
     this.camera = new THREE.PerspectiveCamera(PLAYER.baseFov, window.innerWidth / Math.max(1, window.innerHeight), 0.045, 560);
     this.camera.rotation.order = 'YXZ';
     this.world.scene.add(this.camera);
@@ -362,7 +390,7 @@ export class Game {
     this.weapons = new Weapons(this.camera, assets, {
       onFireShot: (cfg, dirs, muzzle) => this.onFireShot(cfg, dirs, muzzle),
       onWeaponChanged: () => { /* HUD polls weapon state each frame */ },
-      onReloadStart: () => this.audio.reload(),
+      onReloadStart: (cfg) => this.audio.reload(cfg.id === 'sniper' ? 'sniper' : 'assault', cfg.reloadTime || 1.05),
       onEmptyClick: () => this.audio.empty(),
       onSwitchSound: () => this.audio.switchWeapon(),
       onShellRecharged: () => { this.audio.switchWeapon(); },
@@ -385,6 +413,7 @@ export class Game {
       },
     );
     this.pickups = new PickupSystem(this.world.scene, assets.textures.glow, 10);
+    this.setCollisionWorld(this.collisionWorld, null);
 
     // Post-processing chain
     const w = Math.max(2, window.innerWidth);
@@ -427,6 +456,9 @@ export class Game {
       if (document.hidden && this.mode === 'playing') this.pause();
     });
     window.addEventListener('keydown', (e) => this.onGlobalKeyDown(e));
+    const fsHandler = () => this.onFullscreenChange();
+    document.addEventListener('fullscreenchange', fsHandler);
+    document.addEventListener('webkitfullscreenchange', fsHandler as EventListener);
 
     // audio unlock on first interaction so the menu has a pulse even before pressing Play
     const unlockOnce = () => {
@@ -441,7 +473,11 @@ export class Game {
       const target = e.target as Element | null;
       const btn = target?.closest('button');
       if (!btn || btn.closest('#touch-controls')) return;
-      const skip = new Set(['btn-play', 'btn-retry', 'btn-restart-pause', 'btn-quality', 'btn-quality-pause', 'btn-audio', 'btn-audio-pause', 'btn-hud-audio', 'btn-fullscreen']);
+      const skip = new Set([
+        'btn-play', 'btn-arena', 'btn-retry', 'btn-restart-pause', 'btn-next-level',
+        'btn-quality', 'btn-quality-pause', 'btn-audio', 'btn-audio-pause', 'btn-hud-audio',
+        'btn-fullscreen', 'btn-fullscreen-pause', 'btn-hud-fullscreen',
+      ]);
       if (skip.has(btn.id)) return;
       this.audio.unlock();
       this.audio.uiClick();
@@ -566,21 +602,47 @@ export class Game {
   }
 
   // ============================================================ menu / lifecycle
-  enterMenu(): void {
-    this.mode = 'menu';
-    this.input.setEnabled(false);
-    this.input.releasePointerLock();
+  private setCollisionWorld(collision: CollisionWorld, plan: LevelPlan | null): void {
+    this.collisionWorld = collision;
+    this.player.setCollision(collision);
+    this.projectiles.setCollision(collision);
+    this.pickups.setCollision(collision);
+    this.enemies.setWorld(plan, collision);
+  }
+
+  private cleanupSession(): void {
     this.enemies.clear();
     this.projectiles.clear();
     this.pickups.clear();
     this.effects.clear();
+    this.levelRuntime.clear();
+    this.levelRuntime.setExitActive(false);
+    this.ui.clearWaveBanner();
+    this.ui.setBoss(false, 0);
+    this.ui.setObjective(false, '', 0, 0, false);
+    this.ui.setScoped(false, '—');
+  }
+
+  private useArenaEnvironment(): void {
+    this.levelPlan = null;
+    this.setCollisionWorld(new ArenaCollision(), null);
+    this.world.setEnvironment(null, 26);
+  }
+
+  enterMenu(): void {
+    this.mode = 'menu';
+    this.gameMode = 'arena';
+    this.input.setEnabled(false);
+    this.input.releasePointerLock();
+    this.cleanupSession();
+    this.useArenaEnvironment();
     this.player.reset();
     this.weapons.reset();
     this.weapons.setVisible(false);
-    this.ui.clearWaveBanner();
-    this.ui.setBoss(false, 0);
+    this.campaign = loadCampaign();
     this.ui.syncRecords(this.records);
     this.ui.syncSettings(this.settings);
+    this.ui.syncCampaign(this.campaign);
     this.ui.showMenu();
     this.menuTime = 0;
     this.camera.fov = 52;
@@ -589,17 +651,33 @@ export class Game {
     this.audio.setCombat(0);
   }
 
-  startRun(): void {
+  /** Starts (or continues) the procedural level-based campaign from the latest saved checkpoint. */
+  startCampaign(): void {
+    this.audio.unlock();
+    let campaign = loadCampaign();
+    const hasCheckpoint = campaign.updatedAt > 0 && campaign.levelSeed > 0;
+    if (!hasCheckpoint) {
+      campaign = createEmptyCampaign();
+      campaign.currentLevel = 1;
+      campaign.checkpointLevel = 1;
+      campaign.levelSeed = makeLevelSeed(1, (Math.random() * 0xffffffff) >>> 0);
+      campaign.unlockedLevel = 1;
+      saveCampaign(campaign);
+    }
+    this.campaign = campaign;
+    this.startLevelRun(campaign.currentLevel, campaign.levelSeed);
+  }
+
+  /** Starts the classic endless Arena mode (retained alongside the campaign). */
+  startArena(): void {
     this.audio.unlock();
     this.audio.uiStart();
     this.audio.setPaused(false);
     this.audio.setCombat(1);
     if (this.isTouch) this.requestMobileImmersive();
-    this.enemies.clear();
-    this.projectiles.clear();
-    this.pickups.clear();
-    this.effects.clear();
-    this.ui.clearWaveBanner();
+    this.cleanupSession();
+    this.gameMode = 'arena';
+    this.useArenaEnvironment();
     this.score = 0;
     this.kills = 0;
     this.critHits = 0;
@@ -613,16 +691,108 @@ export class Game {
     this.player.reset();
     this.weapons.reset();
     this.weapons.setVisible(true);
+    this.ui.setScoped(false, '—');
     this.ui.showGameplay();
     this.ui.setScore(0);
     this.ui.setHealth(this.player.health, PLAYER.maxHealth);
     this.ui.setDash(1, false);
     this.ui.setCombo(1, false, 0);
     this.ui.setGameplayFx(0, false, false);
+    this.ui.setObjective(false, '', 0, 0, false);
     this.input.setEnabled(true);
     this.input.releaseAll();
     if (!this.isTouch) this.input.requestPointerLock();
     this.beginWave(1);
+  }
+
+  /** Backwards-compatible name used by older debug helpers. */
+  startRun(): void { this.startArena(); }
+
+  private startLevelRun(level: number, seed: number): void {
+    const lv = Math.max(1, Math.floor(level));
+    const finalSeed = (seed >>> 0) || makeLevelSeed(lv, 1);
+    this.audio.unlock();
+    this.audio.uiStart();
+    this.audio.setPaused(false);
+    this.audio.setCombat(1);
+    if (this.isTouch) this.requestMobileImmersive();
+    this.cleanupSession();
+    const plan = generateLevel(lv, finalSeed);
+    this.gameMode = 'level';
+    this.levelPlan = plan;
+    this.levelIndex = lv;
+    this.levelSeed = finalSeed;
+    // Save the checkpoint before play: current level, its procedural seed and checkpoint score.
+    this.campaign.currentLevel = lv;
+    this.campaign.checkpointLevel = lv;
+    this.campaign.levelSeed = finalSeed;
+    this.campaign.unlockedLevel = Math.max(this.campaign.unlockedLevel, lv);
+    saveCampaign(this.campaign);
+    this.setCollisionWorld(new LevelCollision(plan), plan);
+    this.levelRuntime.build(plan);
+    const extent = Math.max(plan.width, plan.height) * plan.cellSize * 0.5 + 3.5;
+    this.world.setEnvironment(plan.theme, extent);
+    this.world.setAccentPoints(plan.accentPoints, plan.theme);
+    this.score = this.campaign.totalScore;
+    this.kills = 0;
+    this.critHits = 0;
+    this.comboKills = 0;
+    this.comboTimer = 0;
+    this.maxCombo = 1;
+    this.deathTimer = 0;
+    this.heartbeatTimer = 0;
+    this.levelGroupIndex = 0;
+    this.levelGroupTimer = 0;
+    this.levelExitActive = false;
+    this.levelStartScore = this.score;
+    this.levelStartTime = this.realTime;
+    this.levelPrevBest = this.campaign.bestLevelScores[String(lv)] ?? 0;
+    this.levelRuntime.setExitActive(false);
+    this.mode = 'playing';
+    this.player.resetAt(plan.start.x, plan.start.z, plan.start.yaw);
+    this.weapons.reset();
+    this.weapons.setVisible(true);
+    this.ui.setScoped(false, '—');
+    this.ui.showGameplay();
+    this.ui.setScore(this.score);
+    this.ui.setHealth(this.player.health, PLAYER.maxHealth);
+    this.ui.setDash(1, false);
+    this.ui.setCombo(1, false, 0);
+    this.ui.setGameplayFx(0, false, false);
+    this.ui.setWave(lv, plan.totalEnemies, plan.totalEnemies, plan.hasBoss, 'LIVELLO');
+    this.ui.setObjective(true, 'ELIMINA I NEMICI', 0, 0, false);
+    this.input.setEnabled(true);
+    this.input.releaseAll();
+    if (!this.isTouch) this.input.requestPointerLock();
+    this.ui.showWaveBanner({
+      eyebrow: plan.theme.name,
+      title: `LIV. ${String(lv).padStart(2, '0')}`,
+      sub: plan.hasBoss ? 'COLOSSO ALFA IN ARRIVO' : plan.theme.subtitle,
+      kind: plan.hasBoss ? 'boss' : 'normal',
+      duration: 2700,
+    });
+    this.audio.waveStart(plan.hasBoss);
+  }
+
+  /** Restarts the current level (same checkpoint / seed) or the Arena depending on the active mode. */
+  restartCurrent(): void {
+    if (this.gameMode === 'level') {
+      this.campaign = loadCampaign();
+      const level = Math.max(1, this.campaign.currentLevel);
+      const seed = this.campaign.levelSeed || makeLevelSeed(level, 1);
+      this.startLevelRun(level, seed);
+    } else {
+      this.startArena();
+    }
+  }
+
+  /** Called by the "Livello successivo" button after a completed level (progress already saved). */
+  startNextLevel(): void {
+    if (this.gameMode !== 'level') { this.startCampaign(); return; }
+    this.campaign = loadCampaign();
+    const lv = Math.max(1, this.campaign.currentLevel);
+    const seed = this.campaign.levelSeed || makeLevelSeed(lv, 1);
+    this.startLevelRun(lv, seed);
   }
 
   private beginWave(wave: number): void {
@@ -670,6 +840,7 @@ export class Game {
     this.audio.unlock();
     this.audio.setPaused(false);
     this.ui.hidePause();
+    this.ui.setPlayingActive(true);
     this.mode = 'playing';
     this.input.setEnabled(true);
     this.ifDesktopRequestLock();
@@ -680,33 +851,56 @@ export class Game {
   }
 
   private finishRun(): void {
-    const prevHigh = this.records.highScore;
-    const isRecord = this.score > prevHigh;
-    this.records.highScore = Math.max(prevHigh, this.score);
-    this.records.bestWave = Math.max(this.records.bestWave, this.waveNumber);
-    this.records.totalKills += this.kills;
-    this.records.runs += 1;
-    saveRecords(this.records);
     this.mode = 'gameover';
     this.input.setEnabled(false);
     this.audio.setCombat(0.12);
     this.audio.setPaused(false);
-    const subtitle = this.waveNumber <= 2
-      ? "L'arena ha reclamato un altro guerriero."
-      : this.waveNumber <= 5
-        ? 'La tua fiamma si è spenta troppo presto.'
-        : this.waveNumber <= 9
-          ? 'I Custodi ricorderanno il tuo nome.'
-          : 'Leggenda incompiuta. L’arena ti attende ancora.';
-    this.ui.showGameOver({
-      score: this.score,
-      wave: this.waveNumber,
-      kills: this.kills,
-      crits: this.critHits,
-      maxCombo: this.maxCombo,
-      isRecord,
-      subtitle,
-    });
+    this.ui.setScoped(false, '—');
+    if (this.gameMode === 'arena') {
+      const prevHigh = this.records.highScore;
+      const isRecord = this.score > prevHigh;
+      this.records.highScore = Math.max(prevHigh, this.score);
+      this.records.bestWave = Math.max(this.records.bestWave, this.waveNumber);
+      this.records.totalKills += this.kills;
+      this.records.runs += 1;
+      saveRecords(this.records);
+      const subtitle = this.waveNumber <= 2
+        ? "L'arena ha reclamato un altro guerriero."
+        : this.waveNumber <= 5
+          ? 'La tua fiamma si è spenta troppo presto.'
+          : this.waveNumber <= 9
+            ? 'I Custodi ricorderanno il tuo nome.'
+            : 'Leggenda incompiuta. L’arena ti attende ancora.';
+      this.ui.showGameOver({
+        score: this.score,
+        stageLabel: 'ONDATA',
+        stageValue: this.waveNumber,
+        kills: this.kills,
+        crits: this.critHits,
+        maxCombo: this.maxCombo,
+        badgeText: isRecord ? 'NUOVO RECORD' : null,
+        subtitle,
+        retryLabel: 'RICOMINCIA',
+      });
+    } else {
+      // Campaign: the checkpoint (level start / last completed level) is already safe in localStorage.
+      saveCampaign(this.campaign);
+      this.ui.syncCampaign(this.campaign);
+      const theme = this.levelPlan?.theme ?? getTheme(this.levelIndex);
+      const levelScore = Math.max(0, this.score - this.levelStartScore);
+      const subtitle = `Caduto in «${theme.name}». Il checkpoint è al sicuro: riprova il livello.`;
+      this.ui.showGameOver({
+        score: levelScore,
+        stageLabel: 'LIVELLO',
+        stageValue: this.levelIndex,
+        kills: this.kills,
+        crits: this.critHits,
+        maxCombo: this.maxCombo,
+        badgeText: 'CHECKPOINT SALVATO',
+        subtitle,
+        retryLabel: 'RICOMINCIA LIVELLO',
+      });
+    }
   }
 
   // ============================================================ input callbacks
@@ -750,6 +944,8 @@ export class Game {
     this.audio.setCombat(0.1);
     this.ui.clearWaveBanner();
     this.ui.setBoss(false, 0);
+    this.ui.setScoped(false, '—');
+    this.ui.setObjective(false, '', 0, 0, false);
   }
 
   private onGlobalKeyDown(e: KeyboardEvent): void {
@@ -770,10 +966,13 @@ export class Game {
     if (e.code === 'Enter' || e.code === 'NumpadEnter') {
       if (this.mode === 'menu' && !this.ui.controlsOpen) {
         e.preventDefault();
-        this.startRun();
+        this.startCampaign();
       } else if (this.mode === 'gameover') {
         e.preventDefault();
-        this.startRun();
+        this.restartCurrent();
+      } else if (this.mode === 'levelcomplete') {
+        e.preventDefault();
+        this.startNextLevel();
       } else if (this.mode === 'paused') {
         e.preventDefault();
         this.resume();
@@ -818,51 +1017,154 @@ export class Game {
     this.input.setSensitivity(this.settings.sensitivity);
   }
 
+  private nativeFullscreenActive(): boolean {
+    const doc = document as Document & { webkitFullscreenElement?: Element | null };
+    return !!(document.fullscreenElement || doc.webkitFullscreenElement);
+  }
+
+  isFullscreenActive(): boolean {
+    return this.nativeFullscreenActive() || this.fullscreenPseudo;
+  }
+
+  private lockLandscape(): void {
+    if (!this.isTouch) return;
+    const orient = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
+    if (orient && typeof orient.lock === 'function') {
+      try {
+        const res = orient.lock('landscape');
+        if (res && typeof res.catch === 'function') res.catch(() => undefined);
+      } catch { /* orientation lock is optional */ }
+    }
+  }
+
+  private unlockOrientation(): void {
+    const orient = screen.orientation as ScreenOrientation & { unlock?: () => void };
+    try { orient?.unlock?.(); } catch { /* noop */ }
+  }
+
+  private syncFullscreenUi(): void {
+    const native = this.nativeFullscreenActive();
+    const active = native || this.fullscreenPseudo;
+    this.ui.setFullscreenButtonLabels(active, active && !native);
+  }
+
+  private onFullscreenChange(): void {
+    const native = this.nativeFullscreenActive();
+    if (native) {
+      this.fullscreenPseudo = false;
+      this.lockLandscape();
+    } else if (this.lastNativeFullscreen) {
+      this.unlockOrientation();
+    }
+    this.lastNativeFullscreen = native;
+    this.syncFullscreenUi();
+    // The browser may report a slightly stale innerWidth right at the event; re-measure shortly after too.
+    this.handleResize();
+    window.setTimeout(() => this.handleResize(), 120);
+  }
+
+  private enterPseudoFullscreen(): void {
+    this.fullscreenPseudo = true;
+    document.body.classList.add('is-pseudo-fullscreen');
+    this.syncFullscreenUi();
+    window.setTimeout(() => {
+      try { window.scrollTo(0, 1); } catch { /* noop */ }
+      this.handleResize();
+    }, 60);
+    this.ui.showToast('SCHERMO INTERO · MODALITÀ IMMERSIVA');
+  }
+
+  private exitNativeFullscreen(): void {
+    const doc = document as Document & { webkitExitFullscreen?: () => Promise<void> | void; webkitFullscreenElement?: Element | null };
+    try {
+      const res = document.exitFullscreen ? document.exitFullscreen() : doc.webkitExitFullscreen ? doc.webkitExitFullscreen() : null;
+      if (res && typeof (res as Promise<void>).catch === 'function') void (res as Promise<void>).catch(() => undefined);
+    } catch { /* noop */ }
+    window.setTimeout(() => {
+      if (!this.nativeFullscreenActive()) this.onFullscreenChange();
+    }, 180);
+  }
+
+  /**
+   * Dedicated Fullscreen API controller with graceful pseudo-fullscreen fallback for browsers
+   * that do not expose the Fullscreen API (e.g. iPhone Safari). One button toggles enter/exit.
+   */
   toggleFullscreen(): void {
     this.audio.unlock();
     this.audio.uiClick();
-    const doc = document as Document & { webkitFullscreenElement?: Element; webkitExitFullscreen?: () => Promise<void> };
-    const el = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => Promise<void> };
-    const fsEl = document.fullscreenElement || doc.webkitFullscreenElement;
-    if (!fsEl) {
-      const req = el.requestFullscreen ? el.requestFullscreen() : el.webkitRequestFullscreen ? el.webkitRequestFullscreen() : null;
-      if (req && typeof req.then === 'function') {
-        req.then(() => {
-          if (this.isTouch) {
-            const orient = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
-            if (orient && typeof orient.lock === 'function') {
-              try { void orient.lock('landscape').catch(() => undefined); } catch { /* noop */ }
-            }
-          }
-        }).catch(() => undefined);
-      }
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null; webkitFullscreenEnabled?: boolean;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const el = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    if (this.nativeFullscreenActive()) {
+      this.exitNativeFullscreen();
+      return;
+    }
+    if (this.fullscreenPseudo) {
+      this.fullscreenPseudo = false;
+      document.body.classList.remove('is-pseudo-fullscreen');
+      this.unlockOrientation();
+      this.syncFullscreenUi();
+      this.handleResize();
+      this.ui.showToast('SCHERMO INTERO DISATTIVATO');
+      return;
+    }
+    const enabled = doc.fullscreenEnabled !== false && doc.webkitFullscreenEnabled !== false;
+    const req = document.documentElement.requestFullscreen
+      ? document.documentElement.requestFullscreen.bind(document.documentElement)
+      : el.webkitRequestFullscreen ? el.webkitRequestFullscreen.bind(el) : null;
+    if (!req || !enabled) {
+      this.enterPseudoFullscreen();
+      return;
+    }
+    let result: Promise<void> | void;
+    try {
+      result = req({ navigationUI: 'hide' } as FullscreenOptions);
+    } catch {
+      try { result = req(); } catch { this.enterPseudoFullscreen(); return; }
+    }
+    if (result && typeof (result as Promise<void>).then === 'function') {
+      (result as Promise<void>).then(() => {
+        this.fullscreenPseudo = false;
+        this.onFullscreenChange();
+      }).catch(() => {
+        this.enterPseudoFullscreen();
+      });
     } else {
-      if (document.exitFullscreen) void document.exitFullscreen().catch(() => undefined);
-      else if (doc.webkitExitFullscreen) void doc.webkitExitFullscreen().catch(() => undefined);
+      // Older WebKit returns undefined: wait briefly for the vendor fullscreenchange event.
+      window.setTimeout(() => {
+        if (this.nativeFullscreenActive()) this.onFullscreenChange();
+        else if (!this.fullscreenPseudo) this.enterPseudoFullscreen();
+      }, 380);
     }
   }
 
   private requestMobileImmersive(): void {
+    // Silent automatic fullscreen attempt when a run starts from a touch gesture.
+    // Failures are expected on restricted browsers; the always-visible button handles toggle + fallback.
+    if (!this.isTouch || this.isFullscreenActive()) return;
+    const doc = document as Document & { webkitFullscreenEnabled?: boolean };
+    const el = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => Promise<void> | void };
+    if (doc.fullscreenEnabled === false || doc.webkitFullscreenEnabled === false) return;
+    const req = document.documentElement.requestFullscreen
+      ? document.documentElement.requestFullscreen.bind(document.documentElement)
+      : el.webkitRequestFullscreen ? el.webkitRequestFullscreen.bind(el) : null;
+    if (!req) return;
     try {
-      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
-        void document.documentElement.requestFullscreen({ navigationUI: 'hide' }).then(() => {
-          const orient = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
-          if (orient && typeof orient.lock === 'function') {
-            try { void orient.lock('landscape').catch(() => undefined); } catch { /* noop */ }
-          }
-        }).catch(() => undefined);
-      }
-    } catch {
-      /* fullscreen is optional */
-    }
+      const res = req({ navigationUI: 'hide' } as FullscreenOptions);
+      if (res && typeof (res as Promise<void>).catch === 'function') void (res as Promise<void>).catch(() => undefined);
+    } catch { /* optional */ }
   }
 
   // ============================================================ combat
   private onEnemySpawn(kind: EnemyKind, x: number, z: number, boss: boolean): void {
     this.audio.spawn(x, z);
-    this.world.pulsePortals(boss ? 0.95 : 0.25);
+    if (this.gameMode === 'arena') this.world.pulsePortals(boss ? 0.95 : 0.25);
     if (boss) {
-      this.ui.showToast('COLOSSO ALFA IN ARENA');
+      this.ui.showToast(this.gameMode === 'level' ? 'COLOSSO ALFA — ABBATTILO' : 'COLOSSO ALFA IN ARENA');
     }
     void kind;
   }
@@ -890,24 +1192,28 @@ export class Game {
     _origin.copy(this.camera.position);
     this.camera.getWorldDirection(_dir);
 
-    if (cfg.audioName === 'pulse') this.audio.shootPulse();
-    else this.audio.shootScatter();
-    const flashColor = cfg.id === 'pulse' ? 0xff6a2a : 0xff8a2c;
-    const flashScale = cfg.id === 'pulse' ? 0.66 : 1.35;
-    this.effects.muzzleFlash(_muzzle, _dir, cfg.id === 'pulse' ? 0x35d4ff : flashColor, flashScale, cfg.id === 'pulse' ? 'cyan' : 'ember');
-    if (cfg.id === 'scatter') {
-      this.player.addRecoil(cfg.recoilPitch * (0.9 + Math.random() * 0.2), (Math.random() - 0.5) * 2 * cfg.recoilYaw);
-      this.player.addShake(0.2);
-    } else {
-      this.player.addRecoil(cfg.recoilPitch * (0.85 + Math.random() * 0.3), (Math.random() - 0.5) * 2 * cfg.recoilYaw);
-      this.player.addShake(0.035);
+    if (cfg.audioName === 'assault') this.audio.shootAssault();
+    else if (cfg.audioName === 'shotgun') this.audio.shootShotgun();
+    else this.audio.shootSniper();
+
+    const isAssault = cfg.id === 'assault';
+    const isShotgun = cfg.id === 'shotgun';
+    const isSniper = cfg.id === 'sniper';
+    const flashColor = isAssault ? 0x35d4ff : isShotgun ? 0xff8a2c : 0xffdf9e;
+    const flashScale = isAssault ? 0.66 : isShotgun ? 1.35 : 1.9;
+    this.effects.muzzleFlash(_muzzle, _dir, flashColor, flashScale, isAssault ? 'cyan' : isSniper ? 'white' : 'ember');
+    this.player.addRecoil(cfg.recoilPitch * (0.9 + Math.random() * 0.2), (Math.random() - 0.5) * 2 * cfg.recoilYaw);
+    this.player.addShake(isAssault ? 0.035 : isShotgun ? 0.2 : 0.34);
+    if (isSniper) {
+      // Heavy anti-materiel shot: a quick pressure wave at the muzzle sells the power.
+      this.effects.impact(_muzzle, _dir.clone().negate(), 'white', 6, 0.7, false);
     }
 
     let anyHit = false;
     let anyCrit = false;
     let anyKilled = false;
     for (let i = 0; i < dirs.length; i++) {
-      const assist = this.isTouch && (cfg.id === 'pulse' || i === 0);
+      const assist = this.isTouch && (!isShotgun || i === 0);
       const res = this.hitscan(_origin, dirs[i], cfg, _muzzle, assist, i === 0 ? 1.0 : 0.35);
       if (res.enemyHit) {
         anyHit = true;
@@ -933,7 +1239,7 @@ export class Game {
 
     // Touch aim magnetism: gently bend center shots toward the enemy closest to the crosshair.
     if (aimAssist) {
-      let bestDot = Math.cos(0.062);
+      let bestDot = Math.cos(cfg.id === 'sniper' ? 0.045 : 0.062);
       let bx = 0, by = 0, bz = 0;
       let found = false;
       for (const e of this.enemies.enemies) {
@@ -950,7 +1256,7 @@ export class Game {
         }
       }
       if (found) {
-        const k = 0.62;
+        const k = cfg.id === 'sniper' ? 0.5 : 0.62;
         dx = dx * (1 - k) + bx * k;
         dy = dy * (1 - k) + by * k;
         dz = dz * (1 - k) + bz * k;
@@ -959,84 +1265,69 @@ export class Game {
       }
     }
 
-    let bestT = cfg.range;
-    let hitType: 'none' | 'enemy' | 'obstacle' | 'floor' = 'none';
-    let bestEnemy: Enemy | null = null;
-    let crit = false;
-    let obsX = 0;
-    let obsZ = 0;
+    // First static obstruction (arena props / level walls & covers / floor).
+    const staticHit = this.collisionWorld.raycast(origin.x, origin.y, origin.z, dx, dy, dz, cfg.range);
+    const limitT = staticHit ? staticHit.t : cfg.range;
 
+    // Every enemy intersecting the ray before the first wall — the sniper can pierce through several.
+    const candidates: Array<{ e: Enemy; t: number; crit: boolean }> = [];
     for (const e of this.enemies.enemies) {
       if (!e.active) continue;
       const r = e.raycast(origin.x, origin.y, origin.z, dx, dy, dz);
-      if (r && r.t > 0.05 && r.t < bestT) {
-        bestT = r.t;
-        bestEnemy = e;
-        crit = r.crit;
-        hitType = 'enemy';
+      if (r && r.t > 0.05 && r.t < limitT && r.t <= cfg.range) {
+        candidates.push({ e, t: r.t, crit: r.crit });
       }
     }
-    for (const c of ARENA.obstacles) {
-      const t = rayVerticalCylinder(origin.x, origin.y, origin.z, dx, dy, dz, c.x, c.z, c.r * 0.96, 0, c.h);
-      if (t !== null && t > 0.05 && t < bestT) {
-        bestT = t;
-        hitType = 'obstacle';
-        bestEnemy = null;
-        crit = false;
-        obsX = c.x; obsZ = c.z;
-      }
-    }
-    if (dy < -0.0001) {
-      const t = -origin.y / dy;
-      if (t > 0.05 && t < bestT) {
-        const hx = origin.x + dx * t;
-        const hz = origin.z + dz * t;
-        if (hx * hx + hz * hz <= 21.2 * 21.2) {
-          bestT = t;
-          hitType = 'floor';
-          bestEnemy = null;
-          crit = false;
-        }
-      }
-    }
+    candidates.sort((a, b) => a.t - b.t);
+    const selected = candidates.slice(0, 1 + cfg.pierce);
 
-    const hitX = origin.x + dx * bestT;
-    const hitY = origin.y + dy * bestT;
-    const hitZ = origin.z + dz * bestT;
     let enemyHit = false;
-    let killed = false;
-
-    if (hitType === 'enemy' && bestEnemy) {
+    let critAny = false;
+    let killedAny = false;
+    for (let i = 0; i < selected.length; i++) {
+      const hit = selected[i];
       let dmg = cfg.damage;
-      if (bestT > cfg.falloffStart) {
-        const f = clamp(1 - (bestT - cfg.falloffStart) / Math.max(0.01, cfg.falloffEnd - cfg.falloffStart), 0, 1);
+      if (hit.t > cfg.falloffStart) {
+        const f = clamp(1 - (hit.t - cfg.falloffStart) / Math.max(0.01, cfg.falloffEnd - cfg.falloffStart), 0, 1);
         dmg *= cfg.falloffMin + (1 - cfg.falloffMin) * f;
       }
-      if (crit) dmg *= cfg.critMult;
-      const res = bestEnemy.takeDamage(dmg, crit, dx, dz, hitX, hitY, hitZ);
+      if (hit.crit) dmg *= cfg.critMult;
+      // Pierced targets behind the first take reduced damage.
+      if (i > 0) dmg *= 0.75;
+      const hx = origin.x + dx * hit.t;
+      const hy = origin.y + dy * hit.t;
+      const hz = origin.z + dz * hit.t;
+      const res = hit.e.takeDamage(dmg, hit.crit, dx, dz, hx, hy, hz);
       enemyHit = true;
+      if (hit.crit) critAny = true;
       if (res.killed) {
-        killed = true;
-        this.registerKill(bestEnemy, crit, hitX, hitY, hitZ);
+        killedAny = true;
+        this.registerKill(hit.e, hit.crit, hx, hy, hz);
       }
-    } else if (hitType === 'obstacle') {
-      _normal.set(hitX - obsX, 0.08, hitZ - obsZ).normalize();
-      this.effects.impact(_hitPoint.set(hitX, hitY, hitZ), _normal, cfg.id === 'pulse' ? 'cyan' : 'ember', 6, 0.86, false);
-    } else if (hitType === 'floor') {
-      this.effects.impact(_hitPoint.set(hitX, Math.max(0.06, hitY), hitZ), _normal.set(0, 1, 0), cfg.id === 'pulse' ? 'cyan' : 'ember', 5, 0.82, false);
+    }
+    if (!selected.length && staticHit) {
+      const hx = origin.x + dx * staticHit.t;
+      const hy = origin.y + dy * staticHit.t;
+      const hz = origin.z + dz * staticHit.t;
+      _normal.set(staticHit.nx, staticHit.ny, staticHit.nz).normalize();
+      const pal = cfg.id === 'assault' ? 'cyan' : cfg.id === 'sniper' ? 'white' : 'ember';
+      this.effects.impact(
+        _hitPoint.set(hx, hy, hz), _normal, pal,
+        cfg.id === 'sniper' ? 10 : cfg.id === 'shotgun' ? 4 : 6,
+        cfg.id === 'sniper' ? 1.25 : 0.86,
+        cfg.id === 'sniper',
+      );
     }
 
-    // tracer
-    if (hitType === 'none') {
-      _tracerEnd.set(origin.x + dx * 58, origin.y + dy * 58, origin.z + dz * 58);
-    } else {
-      _tracerEnd.set(hitX, hitY, hitZ);
-    }
-    const width = (cfg.id === 'pulse' ? 0.028 : 0.02) * tracerScale;
-    const life = cfg.id === 'pulse' ? 0.062 : 0.085;
+    // Tracer runs from the muzzle through every pierced target / to the wall or max range.
+    let endT = selected.length ? selected[selected.length - 1].t + 0.04 : staticHit ? staticHit.t : Math.min(cfg.range, 72);
+    if (endT > cfg.range) endT = cfg.range;
+    _tracerEnd.set(origin.x + dx * endT, origin.y + dy * endT, origin.z + dz * endT);
+    const width = cfg.tracerWidth * tracerScale;
+    const life = cfg.id === 'sniper' ? 0.13 : cfg.id === 'assault' ? 0.062 : 0.08;
     this.effects.tracer(muzzle, _tracerEnd, cfg.tracerColor, width, life);
 
-    return { enemyHit, crit, killed };
+    return { enemyHit, crit: critAny, killed: killedAny };
   }
 
   private registerKill(enemy: Enemy, crit: boolean, hitX: number, hitY: number, hitZ: number): void {
@@ -1130,22 +1421,143 @@ export class Game {
     this.waveState = 'cleared';
     this.clearTimer = 3.0;
     this.ui.setScore(this.score, true);
-    this.ui.setWave(this.waveNumber, 0, this.wavePlan.total, this.wavePlan.hasBoss);
+    this.ui.setWave(this.waveNumber, 0, this.wavePlan.total, this.wavePlan.hasBoss, 'ONDATA');
     const before = this.player.health;
     this.player.heal(WAVE.clearHeal);
     const healed = Math.round(this.player.health - before);
-    this.weapons.refillScatter();
+    this.weapons.refillShotgun();
     this.audio.waveClear();
     this.ui.scorePop(`+${formatScore(bonus)} BONUS`, 'crit');
     if (healed > 0) this.ui.scorePop(`+${healed} INTEGRITÀ`, 'pickup');
     this.ui.showWaveBanner({
       eyebrow: 'ONDATA COMPLETATA',
       title: `+${formatScore(bonus)}`,
-      sub: 'ENERGIA RIPRISTINATA · BREACHER CARICO',
+      sub: 'ENERGIA RIPRISTINATA · SHOTGUN CARICO',
       kind: 'clear',
       duration: 2500,
     });
     this.world.pulsePortals(0.8);
+  }
+
+  // ============================================================ procedural level mode
+  /** Spawns a scheduled encounter group, relocating any member that would appear on top of the player. */
+  private spawnLevelGroup(units: UnitSpawn[]): void {
+    const plan = this.levelPlan;
+    if (!plan) return;
+    for (const u of units) {
+      let x = u.x;
+      let z = u.z;
+      const cellOk = plan.cells[u.cell] > 0 && plan.cover[u.cell] === 0;
+      const dPlayer = Math.hypot(x - this.player.x, z - this.player.z);
+      const dExit = Math.hypot(x - plan.exit.x, z - plan.exit.z);
+      if (!cellOk || dPlayer < 5.0 || dExit < 2.4) {
+        let best: { x: number; z: number } | null = null;
+        let bestD = Infinity;
+        for (const cand of plan.spawnCandidates) {
+          if (Math.hypot(cand.x - this.player.x, cand.z - this.player.z) < 7.5) continue;
+          if (Math.hypot(cand.x - plan.exit.x, cand.z - plan.exit.z) < 2.6) continue;
+          const dd = (cand.x - x) ** 2 + (cand.z - z) ** 2;
+          if (dd < bestD) { bestD = dd; best = cand; }
+        }
+        if (best) { x = best.x; z = best.z; }
+      }
+      this.enemies.spawn(u.kind, x, z, {
+        hpMult: plan.scaling.hpMult,
+        speedMult: plan.scaling.speedMult,
+        damageMult: plan.scaling.damageMult,
+        boss: u.boss,
+      });
+    }
+  }
+
+  private updateLevel(dt: number): void {
+    const plan = this.levelPlan;
+    if (!plan) return;
+    this.levelGroupTimer += dt;
+    if (this.levelGroupIndex < plan.spawnGroups.length) {
+      const group = plan.spawnGroups[this.levelGroupIndex];
+      let ready: boolean;
+      if (this.levelGroupIndex === 0) ready = this.levelGroupTimer >= 0.9;
+      else if (this.enemies.aliveCount === 0) ready = this.levelGroupTimer >= 0.85;
+      else if (this.enemies.aliveCount <= 1) ready = this.levelGroupTimer >= 1.5;
+      else ready = this.levelGroupTimer >= 8.5;
+      if (ready && this.enemies.aliveCount < 7) {
+        this.spawnLevelGroup(group.units);
+        this.levelGroupIndex++;
+        this.levelGroupTimer = 0;
+      }
+    }
+    if (!this.levelExitActive && this.levelGroupIndex >= plan.spawnGroups.length && this.enemies.aliveCount === 0) {
+      this.levelExitActive = true;
+      this.levelRuntime.setExitActive(true);
+      this.audio.waveClear();
+      const before = this.player.health;
+      this.player.heal(15);
+      const healed = Math.round(this.player.health - before);
+      this.weapons.refillShotgun();
+      if (healed > 0) this.ui.scorePop(`+${healed} INTEGRITÀ`, 'pickup');
+      this.ui.setWave(this.levelIndex, 0, plan.totalEnemies, plan.hasBoss, 'LIVELLO');
+      this.ui.showWaveBanner({
+        eyebrow: 'SETTORE LIBERATO',
+        title: 'PORTALE',
+        sub: 'RAGGIUNGI IL PUNTO DI FUGA',
+        kind: 'clear',
+        duration: 2600,
+      });
+      this.ui.showToast("PORTALE ATTIVO · RAGGIUNGI L'USCITA");
+    }
+    if (this.levelExitActive) {
+      const d = Math.hypot(this.player.x - plan.exit.x, this.player.z - plan.exit.z);
+      if (d < 1.45) this.completeLevel();
+    }
+  }
+
+  private completeLevel(): void {
+    if (this.mode !== 'playing') return;
+    const plan = this.levelPlan;
+    if (!plan) return;
+    const bonus = levelClearBonus(this.levelIndex);
+    this.score += bonus;
+    const levelScore = this.score - this.levelStartScore;
+    const prevBest = this.levelPrevBest;
+    const isRecord = levelScore > prevBest;
+    this.campaign.bestLevelScores[String(this.levelIndex)] = Math.max(prevBest, levelScore);
+    this.campaign.totalScore = this.score;
+    this.campaign.totalKills += this.kills;
+    if (plan.hasBoss) this.campaign.bossesDefeated += 1;
+    const nextLevel = this.levelIndex + 1;
+    this.campaign.unlockedLevel = Math.max(this.campaign.unlockedLevel, nextLevel);
+    this.campaign.currentLevel = nextLevel;
+    this.campaign.checkpointLevel = nextLevel;
+    this.campaign.levelSeed = makeLevelSeed(nextLevel, (Math.random() * 0xffffffff) >>> 0);
+    saveCampaign(this.campaign);
+    this.ui.syncCampaign(this.campaign);
+    const nextTheme = getTheme(nextLevel);
+    this.mode = 'levelcomplete';
+    this.input.setEnabled(false);
+    this.input.releasePointerLock();
+    this.audio.setPaused(false);
+    this.audio.setCombat(0.12);
+    this.audio.waveClear();
+    this.ui.clearWaveBanner();
+    this.ui.setScoped(false, '—');
+    this.ui.setBoss(false, 0);
+    this.ui.setObjective(false, '', 0, 0, false);
+    this.ui.setScore(this.score, true);
+    this.effects.pickupBurst(plan.exit.x, 1.3, plan.exit.z);
+    this.effects.pickupBurst(this.player.x, this.player.y + 1.1, this.player.z);
+    this.ui.showLevelComplete({
+      level: this.levelIndex,
+      themeName: plan.theme.name,
+      levelScore,
+      bonus,
+      totalScore: this.score,
+      kills: this.kills,
+      timeSeconds: this.realTime - this.levelStartTime,
+      isRecord,
+      nextLevel,
+      nextThemeName: nextTheme.name,
+    });
   }
 
   // ============================================================ main loop
@@ -1212,6 +1624,7 @@ export class Game {
       });
       this.effects.emitBraziers(this.world.brazierPoints, dt);
       this.world.update(dt * 0.65);
+      this.levelRuntime.update(dt * 0.65);
       this.effects.update(dt * 0.9);
       this.ui.setGameplayFx(Math.max(0.35, this.player.hitFlash), false, false);
       if (this.deathTimer >= 1.35) this.finishRun();
@@ -1219,17 +1632,15 @@ export class Game {
   }
 
   private updatePlaying(dt: number): void {
-    const ctlAim = this.input.aiming && !this.isTouch;
+    const ctlAim = this.input.isAiming();
     const mv = this.input.getMove();
     const look = this.input.consumeLook();
     this.audio.setListener(this.player.x, this.player.z, this.player.yaw);
+    this.player.aimFov = this.weapons.currentConfig.aimFov;
 
     this.player.update(dt, {
       moveX: mv.x, moveZ: mv.z, lookDX: look.dx, lookDY: look.dy, aiming: ctlAim, allowInput: true,
     });
-    if (this.mode !== 'playing') {
-      // defensive: death is resolved through callbacks in enemy/projectile updates
-    }
 
     this.weapons.update(dt, {
       firing: this.input.firing,
@@ -1241,6 +1652,18 @@ export class Game {
       time: this.realTime,
     });
 
+    // Sniper scope overlay + rangefinder (4.5x optic, 26° FOV handled by Player.aimFov).
+    const scopeBlend = this.weapons.scopeBlend;
+    const scoped = scopeBlend > 0.7;
+    let scopeRange = '—';
+    if (scoped) {
+      this.camera.getWorldDirection(_dir);
+      const cp = this.camera.position;
+      const hit = this.collisionWorld.raycast(cp.x, cp.y, cp.z, _dir.x, _dir.y, _dir.z, WEAPONS.sniper.range);
+      scopeRange = `${Math.round(hit ? hit.t : WEAPONS.sniper.range)} m`;
+    }
+    this.ui.setScoped(scoped, scopeRange);
+
     // combo window
     if (this.comboKills > 0) {
       this.comboTimer -= dt;
@@ -1250,7 +1673,9 @@ export class Game {
       }
     }
 
-    this.updateWaves(dt);
+    if (this.gameMode === 'level') this.updateLevel(dt);
+    else this.updateWaves(dt);
+    if (this.mode !== 'playing') return;
     this.enemies.update(dt, this.player.alive);
 
     this.projectiles.update(dt, this.player, {
@@ -1282,19 +1707,56 @@ export class Game {
 
     this.effects.emitBraziers(this.world.brazierPoints, dt);
     this.world.update(dt);
+    this.levelRuntime.update(dt);
     this.effects.update(dt);
 
     // HUD
-    const remaining = (this.spawnQueue.length - this.spawnIndex) + this.enemies.aliveCount;
-    this.ui.setWave(this.waveNumber, remaining, this.wavePlan.total, this.wavePlan.hasBoss);
+    if (this.gameMode === 'level' && this.levelPlan) {
+      const plan = this.levelPlan;
+      const remaining = this.levelExitActive ? 0 : Math.max(0, plan.totalEnemies - this.kills);
+      this.ui.setWave(this.levelIndex, remaining, plan.totalEnemies, plan.hasBoss, 'LIVELLO');
+      this.updateObjectiveHud();
+    } else {
+      const remaining = (this.spawnQueue.length - this.spawnIndex) + this.enemies.aliveCount;
+      this.ui.setWave(this.waveNumber, remaining, this.wavePlan.total, this.wavePlan.hasBoss, 'ONDATA');
+    }
     const bossEnemy = this.enemies.enemies.find((e) => e.alive && e.boss);
     this.ui.setBoss(!!bossEnemy, bossEnemy ? bossEnemy.hp / bossEnemy.maxHp : 0);
     this.ui.setHealth(this.player.health, PLAYER.maxHealth);
     this.ui.setDash(this.player.dashReadyRatio, this.player.dashCooldown > 0);
     this.ui.setCombo(comboMultiplier(this.comboKills), this.comboTimer > 0 && this.comboKills > 0, this.comboTimer / WAVE.comboWindow);
     this.ui.setWeapon(this.weapons.getHudState());
-    this.ui.setCrosshair(ctlAim, this.input.firing && this.player.alive, !this.player.alive);
+    this.ui.setCrosshair(ctlAim, this.input.firing && this.player.alive, !this.player.alive || scoped);
     this.ui.setGameplayFx(this.player.hitFlash, this.player.isDashing, this.player.isLowHealth);
+  }
+
+  /** Updates the objective arrow/distance towards the nearest hostile or the activated exit portal. */
+  private updateObjectiveHud(): void {
+    const plan = this.levelPlan;
+    if (!plan) return;
+    const px = this.player.x; const pz = this.player.z;
+    let tx = px; let tz = pz;
+    if (this.levelExitActive) {
+      tx = plan.exit.x; tz = plan.exit.z;
+    } else {
+      let best = Infinity;
+      for (const e of this.enemies.enemies) {
+        if (!e.alive) continue;
+        const d = (e.x - px) ** 2 + (e.z - pz) ** 2;
+        if (d < best) { best = d; tx = e.x; tz = e.z; }
+      }
+    }
+    const dx = tx - px; const dz = tz - pz;
+    const dist = Math.hypot(dx, dz);
+    const yaw = this.player.yaw;
+    const fx = -Math.sin(yaw); const fz = -Math.cos(yaw);
+    const rx = Math.cos(yaw); const rz = -Math.sin(yaw);
+    const rel = Math.atan2(dx * rx + dz * rz, dx * fx + dz * fz);
+    this.ui.setObjective(
+      true,
+      this.levelExitActive ? 'RAGGIUNGI IL PORTALE' : 'ELIMINA I NEMICI',
+      dist, rel, this.levelExitActive,
+    );
   }
 
   private updateFps(rawDt: number): void {
@@ -1349,6 +1811,30 @@ export class Game {
     const info = this.renderer.info;
     return {
       mode: this.mode,
+      gameMode: this.gameMode,
+      level: this.levelIndex,
+      levelSeed: this.levelSeed,
+      exitActive: this.levelExitActive,
+      scene: this.world.scene.children.length,
+      theme: this.levelPlan?.theme.id ?? 'arena',
+      exit: this.levelPlan ? { x: this.levelPlan.exit.x, z: this.levelPlan.exit.z } : null,
+      start: this.levelPlan ? { x: this.levelPlan.start.x, z: this.levelPlan.start.z } : null,
+      levelTotal: this.levelPlan?.totalEnemies ?? 0,
+      levelGroups: this.levelPlan?.spawnGroups.length ?? 0,
+      levelGroupIndex: this.levelGroupIndex,
+      levelHasBoss: this.levelPlan?.hasBoss ?? false,
+      scoped: this.weapons.scopeBlend > 0.7,
+      fov: this.camera.fov,
+      fullscreen: this.isFullscreenActive(),
+      campaign: {
+        currentLevel: this.campaign.currentLevel,
+        checkpointLevel: this.campaign.checkpointLevel,
+        unlockedLevel: this.campaign.unlockedLevel,
+        levelSeed: this.campaign.levelSeed,
+        totalScore: this.campaign.totalScore,
+        totalKills: this.campaign.totalKills,
+        bossesDefeated: this.campaign.bossesDefeated,
+      },
       gpuTier: this.gpuTier,
       gpuName: this.gpuName,
       wave: this.waveNumber,
@@ -1399,5 +1885,14 @@ export class Game {
   }
   debugLook(yaw: number, pitch: number): void { this.player.yaw = yaw; this.player.pitch = pitch; }
   debugInput(dx: number, dy: number): void { this.input.addLookPixels(dx, dy); }
+  debugTeleport(x: number, z: number): void {
+    this.player.x = x; this.player.z = z; this.player.vx = 0; this.player.vz = 0;
+  }
+  debugStartLevel(level: number): void {
+    const lv = Math.max(1, Math.floor(level));
+    this.campaign = loadCampaign();
+    const seed = makeLevelSeed(lv, (Math.random() * 0xffffffff) >>> 0);
+    this.startLevelRun(lv, seed);
+  }
   debugCycleQuality(): void { this.cycleQuality(); }
 }

@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { ARENA, PLAYER } from './config';
-import { clamp, damp, lerp, resolveCircleCollisions } from './math';
+import { clamp, damp, lerp } from './math';
+import { ArenaCollision } from './collision';
+import type { CollisionWorld } from './collision';
 
 export interface PlayerCallbacks {
   onDamage: (amount: number, sourceX: number, sourceZ: number, died: boolean) => void;
@@ -35,6 +37,8 @@ export class Player {
   health = PLAYER.maxHealth;
   alive = true;
   grounded = true;
+  aimFov = PLAYER.aimFov;
+  private collision: CollisionWorld = new ArenaCollision();
 
   // mobility
   dashTimer = 0;
@@ -68,6 +72,22 @@ export class Player {
     this.camera.updateMatrixWorld();
   }
 
+  setCollision(collision: CollisionWorld): void {
+    this.collision = collision;
+  }
+
+  /** Teleport/reset onto a level start pad. */
+  resetAt(x: number, z: number, yaw: number): void {
+    this.reset();
+    this.x = x;
+    this.z = z;
+    this.yaw = yaw;
+    this.pitch = 0;
+    this.aimFov = PLAYER.aimFov;
+    this.applyCamera();
+    this.camera.updateMatrixWorld();
+  }
+
   reset(): void {
     this.x = 0;
     this.y = 0;
@@ -76,6 +96,7 @@ export class Player {
     this.vy = 0;
     this.vz = 0;
     this.yaw = PLAYER.startYaw;
+    this.aimFov = PLAYER.aimFov;
     this.pitch = 0;
     this.health = PLAYER.maxHealth;
     this.alive = true;
@@ -283,7 +304,7 @@ export class Player {
       // horizontal integration + collision
       _pos2.x = this.x + this.vx * dt;
       _pos2.z = this.z + this.vz * dt;
-      resolveCircleCollisions(_pos2, PLAYER.radius, ARENA.obstacles, ARENA.playRadius);
+      this.collision.resolvePlayer(_pos2, PLAYER.radius);
       this.x = _pos2.x;
       this.z = _pos2.z;
     } else {
@@ -324,7 +345,7 @@ export class Player {
     const strafeRoll = -Math.cos(this.bobTime) * 0.0075 * speedRatio;
     const targetRoll = strafeRoll + clamp(-this.vx * Math.cos(this.yaw) * 0.0, -0.02, 0.02);
 
-    const baseFov = lerp(PLAYER.baseFov, PLAYER.aimFov, this.aimBlend);
+    const baseFov = lerp(PLAYER.baseFov, this.aimFov, this.aimBlend);
     const dashKick = this.dashTimer > 0 ? PLAYER.dashFovKick * (this.dashTimer / PLAYER.dashTime) : 0;
     const targetFov = baseFov + dashKick;
     this.fov = damp(this.fov, targetFov, 12, dt);

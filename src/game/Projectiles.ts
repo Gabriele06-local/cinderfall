@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import { ARENA } from './config';
 import type { Effects } from './Effects';
+import { ArenaCollision } from './collision';
+import type { CollisionWorld } from './collision';
 
 interface Orb {
   group: THREE.Group;
@@ -26,6 +27,11 @@ export interface ProjectileCallbacks {
 export class ProjectileSystem {
   private readonly orbs: Orb[] = [];
   private readonly temp = new THREE.Vector3();
+  collision: CollisionWorld = new ArenaCollision();
+
+  setCollision(collision: CollisionWorld): void {
+    this.collision = collision;
+  }
 
   constructor(
     private readonly scene: THREE.Scene,
@@ -123,21 +129,8 @@ export class ProjectileSystem {
         continue;
       }
 
-      // obstacles
-      let blocked = false;
-      for (const c of ARENA.obstacles) {
-        if (o.y > c.h + 0.2) continue;
-        const dx = o.x - c.x;
-        const dz = o.z - c.z;
-        if (dx * dx + dz * dz < (c.r * 0.94 + o.radius * 0.4) ** 2) {
-          blocked = true; break;
-        }
-      }
-      if (!blocked) {
-        const fromCenter = Math.hypot(o.x, o.z);
-        if (fromCenter > 21.2) blocked = true;
-        if (o.y < 0.12) blocked = true;
-      }
+      // static world collision (masonry, covers, arena pillars, floor)
+      const blocked = this.collision.projectileBlocked(o.x, o.y, o.z, o.radius);
       if (blocked) {
         const inv = 1 / (Math.hypot(o.vx, o.vy, o.vz) || 1);
         this.effects.impact(

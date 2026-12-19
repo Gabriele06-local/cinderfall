@@ -48,13 +48,19 @@ console.log('BOOT', JSON.stringify(await info(), null, 1));
 await page.screenshot({ path: path.join(OUT, `${mode}-menu.jpg`), type: 'jpeg', quality: 82 });
 
 if (mode !== 'menu') {
-  // Start a run using the in-game debug entry point (still triggers normal startRun logic).
-  await page.evaluate(() => window.__cinderfall.start());
+  // Procedural campaign level snapshot.
+  await page.evaluate(() => window.__cinderfall.campaign());
+  await page.waitForTimeout(1800);
+  await page.screenshot({ path: path.join(OUT, `${mode}-campaign.jpg`), type: 'jpeg', quality: 82 });
+  console.log('CAMPAIGN', JSON.stringify((await info()).state, null, 1));
+
+  // Classic Arena with one of each enemy for model/combat inspection.
+  await page.evaluate(() => window.__cinderfall.arena());
   await page.waitForTimeout(2200);
   await page.screenshot({ path: path.join(OUT, `${mode}-play-idle.jpg`), type: 'jpeg', quality: 82 });
-
-  // Spawn one of each enemy right in front of the player to inspect models & combat feedback.
   await page.evaluate(() => {
+    const g = window.__cinderfall.game;
+    g.enemies.clear(); g.spawnQueue = []; g.spawnIndex = 0; g.waveState = 'cleared'; g.clearTimer = 999;
     window.__cinderfall.look(0, -0.04);
     window.__cinderfall.spawn('stalker', -2.4, -7.2);
     window.__cinderfall.spawn('stalker', -3.8, -9.5);
@@ -63,9 +69,8 @@ if (mode !== 'menu') {
   });
   await page.waitForTimeout(1050);
   await page.screenshot({ path: path.join(OUT, `${mode}-enemies.jpg`), type: 'jpeg', quality: 82 });
-  console.log('ENEMIES', JSON.stringify(await info(), null, 1));
+  console.log('ARENA', JSON.stringify((await info()).state, null, 1));
 }
 
 console.log('LOGS\n' + logs.slice(-30).join('\n'));
 await browser.close();
-

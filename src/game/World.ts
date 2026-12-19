@@ -3,6 +3,47 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { ARENA, COLORS } from './config';
 import type { QualityMode } from './config';
 import type { LoadedAssets } from './assets';
+import { THEMES } from './level/themes';
+import type { GlowPalette, RGB, ThemeDef } from './level/themes';
+
+function rgb3(c: RGB): THREE.Vector3 {
+  return new THREE.Vector3(c[0], c[1], c[2]);
+}
+
+function skyUniformsFromTheme(theme: ThemeDef): Record<string, THREE.IUniform> {
+  return {
+    uTime: { value: 0 },
+    uSkyTop: { value: rgb3(theme.sky.top) },
+    uSkyMid: { value: rgb3(theme.sky.mid) },
+    uSkyHor: { value: rgb3(theme.sky.hor) },
+    uGlowA: { value: rgb3(theme.sky.glowA) },
+    uGlowB: { value: rgb3(theme.sky.glowB) },
+    uGlowC: { value: rgb3(theme.sky.glowC) },
+    uCoolCol: { value: rgb3(theme.sky.cool) },
+    uNebA: { value: rgb3(theme.sky.nebA) },
+    uNebB: { value: rgb3(theme.sky.nebB) },
+    uNebC: { value: rgb3(theme.sky.nebC) },
+    uAuroraA: { value: rgb3(theme.sky.auroraA) },
+    uAuroraB: { value: rgb3(theme.sky.auroraB) },
+    uAbyssA: { value: rgb3(theme.sky.abyssA) },
+    uAbyssB: { value: rgb3(theme.sky.abyssB) },
+    uHeat: { value: rgb3(theme.sky.heat) },
+    uNebStrength: { value: theme.sky.nebulaStrength },
+    uAuroraStrength: { value: theme.sky.auroraStrength },
+  };
+}
+
+const ARENA_THEME = THEMES[0];
+const MAX_ACCENTS = 4;
+
+interface AccentSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  scale: number;
+  phase: number;
+}
 
 export interface QualitySettings {
   mode: QualityMode;
@@ -38,6 +79,23 @@ void main() {
 const SKY_FRAG = /* glsl */ `
 precision highp float;
 uniform float uTime;
+uniform vec3 uSkyTop;
+uniform vec3 uSkyMid;
+uniform vec3 uSkyHor;
+uniform vec3 uGlowA;
+uniform vec3 uGlowB;
+uniform vec3 uGlowC;
+uniform vec3 uCoolCol;
+uniform vec3 uNebA;
+uniform vec3 uNebB;
+uniform vec3 uNebC;
+uniform vec3 uAuroraA;
+uniform vec3 uAuroraB;
+uniform vec3 uAbyssA;
+uniform vec3 uAbyssB;
+uniform vec3 uHeat;
+uniform float uNebStrength;
+uniform float uAuroraStrength;
 varying vec3 vDir;
 
 float hash21(vec2 p) {
@@ -71,24 +129,21 @@ void main() {
   vec3 d = normalize(vDir);
   float h = d.y;
 
-  vec3 top = vec3(0.004, 0.008, 0.026);
-  vec3 mid = vec3(0.017, 0.04, 0.1);
-  vec3 hor = vec3(0.058, 0.072, 0.155);
-  vec3 col = mix(hor, mid, smoothstep(-0.03, 0.24, h));
-  col = mix(col, top, smoothstep(0.16, 0.8, h));
+  vec3 col = mix(uSkyHor, uSkyMid, smoothstep(-0.03, 0.24, h));
+  col = mix(col, uSkyTop, smoothstep(0.16, 0.8, h));
 
-  // Wandering ember sun low on the horizon (same bearing as the main planet).
+  // Wandering sun/moon glow low on the horizon (same bearing as the main planet).
   vec3 sunDir = normalize(vec3(-0.56, 0.075, -0.82));
   float sd = max(dot(d, sunDir), 0.0);
   float hMask = smoothstep(-0.1, 0.18, h);
-  col += vec3(1.0, 0.22, 0.04) * pow(sd, 7.0) * 0.1 * hMask;
-  col += vec3(1.0, 0.36, 0.1) * pow(sd, 30.0) * 0.12;
-  col += vec3(1.0, 0.62, 0.28) * pow(sd, 220.0) * 0.65;
+  col += uGlowA * pow(sd, 7.0) * 0.1 * hMask;
+  col += uGlowB * pow(sd, 30.0) * 0.12;
+  col += uGlowC * pow(sd, 220.0) * 0.65;
 
-  // Cool nebula glow on the opposite side.
+  // Secondary coloured glow on the opposite side.
   vec3 coolDir = normalize(vec3(0.74, 0.14, 0.62));
   float cd = max(dot(d, coolDir), 0.0);
-  col += vec3(0.04, 0.26, 0.5) * pow(cd, 3.5) * 0.3 * smoothstep(-0.05, 0.3, h);
+  col += uCoolCol * pow(cd, 3.5) * 0.3 * smoothstep(-0.05, 0.3, h);
 
   // Painted nebula strata.
   float ang = atan(d.z, d.x);
@@ -97,27 +152,27 @@ void main() {
   float n2 = fbm(uv * 3.1 - vec2(uTime * 0.005, 1.7));
   float n3 = fbm(uv * 5.2 + vec2(3.1, uTime * 0.004));
   float bandMask = smoothstep(0.44, 0.82, n1 + n2 * 0.32) * smoothstep(-0.04, 0.22, h) * smoothstep(0.98, 0.24, h);
-  vec3 neb = mix(vec3(0.11, 0.09, 0.38), vec3(0.55, 0.14, 0.4), smoothstep(0.3, 0.75, n2));
-  neb = mix(neb, vec3(0.04, 0.38, 0.48), smoothstep(0.55, 0.95, n3) * 0.5);
-  col += neb * bandMask * 0.52;
+  vec3 neb = mix(uNebA, uNebB, smoothstep(0.3, 0.75, n2));
+  neb = mix(neb, uNebC, smoothstep(0.55, 0.95, n3) * 0.5);
+  col += neb * bandMask * 0.52 * uNebStrength;
 
   // High aurora ribbons.
   float ribbon = exp(-abs(h - 0.34 - 0.085 * sin(ang * 3.0 + 1.7) - 0.04 * sin(ang * 7.0 - 0.6)) * 17.0);
   float curtain = 0.5 + 0.5 * vnoise(vec2(ang * 16.0 + uTime * 0.06, h * 46.0));
   float auroraMask = smoothstep(0.15, 0.85, sin(ang * 2.0 + 0.9 + uTime * 0.01) * 0.5 + 0.5);
-  col += vec3(0.06, 0.62, 0.55) * ribbon * curtain * auroraMask * 0.46;
-  col += vec3(0.32, 0.16, 0.72) * ribbon * 0.15;
+  col += uAuroraA * ribbon * curtain * auroraMask * 0.46 * uAuroraStrength;
+  col += uAuroraB * ribbon * 0.15 * uAuroraStrength;
 
   // The abyss below the floating arena: ember heat and deep blue cloud sea.
   float below = smoothstep(0.035, -0.42, h);
   float depthScale = 1.0 / (0.32 + abs(h));
   float clouds = fbm(d.xz * 3.6 * depthScale + vec2(uTime * 0.012, -uTime * 0.008));
   float cloudsFine = fbm(d.xz * 7.5 * depthScale + vec2(-uTime * 0.02, 5.0));
-  vec3 abyss = mix(vec3(0.026, 0.04, 0.082), vec3(0.011, 0.018, 0.045), clouds);
+  vec3 abyss = mix(uAbyssA, uAbyssB, clouds);
   float glowBand = exp(-abs(h + 0.105) * 7.5);
   float heatMask = 0.55 + 0.45 * smoothstep(0.35, 0.78, cloudsFine);
-  abyss += vec3(1.0, 0.27, 0.07) * glowBand * 0.36 * heatMask;
-  abyss += vec3(0.1, 0.22, 0.42) * smoothstep(0.55, 0.9, clouds) * 0.2;
+  abyss += uHeat * glowBand * 0.36 * heatMask;
+  abyss += uAbyssA * 2.2 * smoothstep(0.55, 0.9, clouds) * 0.2;
   col = mix(col, abyss, below);
 
   // Subtle dithering to avoid banding on 8-bit displays.
@@ -331,13 +386,18 @@ function makeGlowTexture(): THREE.CanvasTexture {
 
 export class World {
   readonly scene = new THREE.Scene();
-  readonly brazierPoints: THREE.Vector3[] = [];
+  readonly brazierPoints: THREE.Vector3[] = [
+    new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(),
+  ];
+  accentPalette: GlowPalette = 'ember';
+  activeAccentCount = 4;
   private readonly keyLight: THREE.DirectionalLight;
   private readonly fillLight: THREE.DirectionalLight;
   private readonly rimLight: THREE.DirectionalLight;
   private readonly hemi: THREE.HemisphereLight;
   private readonly brazierLights: THREE.PointLight[] = [];
   private readonly brazierSprites: { inner: THREE.Sprite; outer: THREE.Sprite; phase: number }[] = [];
+  private readonly accentSlots: AccentSlot[] = [];
   private readonly shards: Shard[] = [];
   private readonly islands: Island[] = [];
   private readonly portals: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>[] = [];
@@ -345,27 +405,34 @@ export class World {
   private readonly starMat: THREE.ShaderMaterial;
   private readonly starPoints: THREE.Points;
   private readonly planetPivot: THREE.Group;
+  private readonly planetMat: THREE.ShaderMaterial;
+  private readonly ringMat: THREE.ShaderMaterial;
+  private readonly moonMat: THREE.ShaderMaterial;
   private readonly portalBoost = { value: 0 };
   private readonly glowTex: THREE.CanvasTexture;
   private readonly motes: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>;
   private motePositions!: Float32Array;
   private moteVelocity!: Float32Array;
   private readonly portalBaseIntensity = 0.82;
+  private readonly arenaGroup: THREE.Group;
+  private readonly arenaAccentSources: Array<{ x: number; z: number }> = [];
+  private readonly brazierLightCount: number;
   private envTexture: THREE.Texture | null = null;
   private shadowSizeSet = 0;
   private time = 0;
+  private inLevelEnvironment = false;
 
   constructor(
     renderer: THREE.WebGLRenderer,
     assets: LoadedAssets,
     quality: QualitySettings,
   ) {
-    this.scene.fog = new THREE.FogExp2(0x091120, 0.0042);
+    this.scene.fog = new THREE.FogExp2(ARENA_THEME.fog.color, ARENA_THEME.fog.density);
     this.glowTex = makeGlowTexture();
     this.skyMat = new THREE.ShaderMaterial({
       vertexShader: SKY_VERT,
       fragmentShader: SKY_FRAG,
-      uniforms: { uTime: { value: 0 } },
+      uniforms: skyUniformsFromTheme(ARENA_THEME),
       side: THREE.BackSide,
       depthWrite: false,
       fog: false,
@@ -422,30 +489,30 @@ export class World {
     this.planetPivot.position.set(-72, 54, -148);
     this.planetPivot.rotation.set(0.46, 0.0, -0.34);
     const planetGeo = new THREE.SphereGeometry(28, 48, 32);
-    const planetMat = new THREE.ShaderMaterial({
+    this.planetMat = new THREE.ShaderMaterial({
       vertexShader: PLANET_VERT,
       fragmentShader: PLANET_FRAG,
       uniforms: {
         uSeed: { value: 1.7 },
         uBandScale: { value: 23.0 },
-        uColA: { value: new THREE.Color(0x262b5c) },
-        uColB: { value: new THREE.Color(0x7f5a8f) },
-        uColC: { value: new THREE.Color(0xffb37a) },
-        uAtmo: { value: new THREE.Color(0x5ec8ff) },
+        uColA: { value: new THREE.Color(ARENA_THEME.planet.colA) },
+        uColB: { value: new THREE.Color(ARENA_THEME.planet.colB) },
+        uColC: { value: new THREE.Color(ARENA_THEME.planet.colC) },
+        uAtmo: { value: new THREE.Color(ARENA_THEME.planet.atmo) },
         uLightDir: { value: new THREE.Vector3(-0.62, 0.28, 0.6).normalize() },
       },
       fog: false,
     });
-    const planet = new THREE.Mesh(planetGeo, planetMat);
+    const planet = new THREE.Mesh(planetGeo, this.planetMat);
     planet.renderOrder = -12;
     this.planetPivot.add(planet);
     const ringGeo = new THREE.RingGeometry(35, 60, 128, 1);
-    const ringMat = new THREE.ShaderMaterial({
+    this.ringMat = new THREE.ShaderMaterial({
       vertexShader: RING_VERT,
       fragmentShader: RING_FRAG,
       uniforms: {
-        uColA: { value: new THREE.Color(0x5b6cb8) },
-        uColB: { value: new THREE.Color(0xffc590) },
+        uColA: { value: new THREE.Color(ARENA_THEME.planet.ringA) },
+        uColB: { value: new THREE.Color(ARENA_THEME.planet.ringB) },
         uInner: { value: 35 },
         uOuter: { value: 60 },
       },
@@ -455,7 +522,7 @@ export class World {
       blending: THREE.AdditiveBlending,
       fog: false,
     });
-    const ring = new THREE.Mesh(ringGeo, ringMat);
+    const ring = new THREE.Mesh(ringGeo, this.ringMat);
     ring.rotation.x = -Math.PI / 2;
     ring.position.set(0, 0, 0);
     ring.renderOrder = -11;
@@ -463,7 +530,7 @@ export class World {
     this.scene.add(this.planetPivot);
 
     // Small moon
-    const moonMat = new THREE.ShaderMaterial({
+    this.moonMat = new THREE.ShaderMaterial({
       vertexShader: PLANET_VERT,
       fragmentShader: PLANET_FRAG,
       uniforms: {
@@ -477,7 +544,7 @@ export class World {
       },
       fog: false,
     });
-    const moon = new THREE.Mesh(new THREE.SphereGeometry(7.5, 28, 18), moonMat);
+    const moon = new THREE.Mesh(new THREE.SphereGeometry(7.5, 28, 18), this.moonMat);
     moon.position.set(78, 44, -126);
     moon.renderOrder = -12;
     this.scene.add(moon);
@@ -499,9 +566,9 @@ export class World {
     }
 
     // Lights
-    this.hemi = new THREE.HemisphereLight(0x7ea4ff, 0x2a1510, 0.62);
+    this.hemi = new THREE.HemisphereLight(ARENA_THEME.lights.hemiSky, ARENA_THEME.lights.hemiGround, ARENA_THEME.lights.hemiIntensity);
     this.scene.add(this.hemi);
-    this.keyLight = new THREE.DirectionalLight(0xffd2ab, 2.45);
+    this.keyLight = new THREE.DirectionalLight(ARENA_THEME.lights.key, ARENA_THEME.lights.keyIntensity);
     this.keyLight.position.set(-24, 34, 20);
     this.keyLight.target.position.set(0, 0, 0);
     this.keyLight.castShadow = true;
@@ -515,17 +582,20 @@ export class World {
     this.keyLight.shadow.camera.bottom = -26;
     this.scene.add(this.keyLight);
     this.scene.add(this.keyLight.target);
-    this.fillLight = new THREE.DirectionalLight(0x5d8cff, 0.8);
+    this.fillLight = new THREE.DirectionalLight(ARENA_THEME.lights.fill, ARENA_THEME.lights.fillIntensity);
     this.fillLight.position.set(26, 16, -20);
     this.scene.add(this.fillLight);
-    this.rimLight = new THREE.DirectionalLight(0xff6a2c, 0.62);
+    this.rimLight = new THREE.DirectionalLight(ARENA_THEME.lights.rim, ARENA_THEME.lights.rimIntensity);
     this.rimLight.position.set(6, 11, -28);
     this.scene.add(this.rimLight);
 
     // Arena
     const arena = assets.arena;
-    this.setupArena(arena, quality.lowPower, quality.brazierLights);
+    this.arenaGroup = arena;
+    this.setupArena(arena);
     this.scene.add(arena);
+    this.brazierLightCount = quality.brazierLights ?? (quality.lowPower ? 2 : 4);
+    this.setupAccentSystem();
 
     // Sky islands
     const sky = assets.sky;
@@ -559,7 +629,7 @@ export class World {
     }
     moteGeo.setAttribute('position', new THREE.BufferAttribute(this.motePositions, 3));
     moteGeo.setAttribute('color', new THREE.BufferAttribute(moteColors, 3));
-    const moteMat = new THREE.PointsMaterial({
+    this.moteMatRef = new THREE.PointsMaterial({
       size: 0.16,
       map: this.glowTex,
       transparent: true,
@@ -570,14 +640,15 @@ export class World {
       sizeAttenuation: true,
       fog: false,
     });
-    this.motes = new THREE.Points(moteGeo, moteMat);
+    this.motes = new THREE.Points(moteGeo, this.moteMatRef);
     this.motes.frustumCulled = false;
     this.scene.add(this.motes);
 
     this.applyQuality(quality);
+    this.setAccentPoints(this.arenaAccentSources.map((b) => ({ x: b.x, y: 1.84, z: b.z })), null);
   }
 
-  private setupArena(arena: THREE.Group, lowPower: boolean, brazierLights?: number): void {
+  private setupArena(arena: THREE.Group): void {
     arena.updateMatrixWorld(true);
     arena.traverse((o) => {
       const mesh = o as THREE.Mesh;
@@ -609,45 +680,9 @@ export class World {
       }
     }
 
-    // Braziers: positions + lights + additive glow sprites
-    const lightsToCreate = brazierLights ?? (lowPower ? 2 : 4);
-    ARENA.obstacles.filter((c) => c.type === 'brazier').forEach((c, i) => {
-      const pos = new THREE.Vector3(c.x, 2.05, c.z);
-      this.brazierPoints.push(pos);
-      const matOuter = new THREE.SpriteMaterial({
-        map: this.glowTex,
-        color: 0xff6a22,
-        blending: THREE.AdditiveBlending,
-        transparent: true,
-        opacity: 0.72,
-        depthWrite: false,
-        fog: false,
-      });
-      const outer = new THREE.Sprite(matOuter);
-      outer.position.set(c.x, 1.78, c.z);
-      outer.scale.setScalar(3.4);
-      const matInner = new THREE.SpriteMaterial({
-        map: this.glowTex,
-        color: 0xffd38a,
-        blending: THREE.AdditiveBlending,
-        transparent: true,
-        opacity: 0.95,
-        depthWrite: false,
-        fog: false,
-      });
-      const inner = new THREE.Sprite(matInner);
-      inner.position.set(c.x, 1.7, c.z);
-      inner.scale.setScalar(1.15);
-      outer.renderOrder = 2;
-      inner.renderOrder = 3;
-      this.scene.add(outer, inner);
-      this.brazierSprites.push({ inner, outer, phase: i * 1.9 + 0.4 });
-      if (i < lightsToCreate) {
-        const pl = new THREE.PointLight(0xff6e28, 42, 14, 2);
-        pl.position.set(c.x, 2.4, c.z);
-        this.scene.add(pl);
-        this.brazierLights.push(pl);
-      }
+    // Arena brazier anchors for the accent light / fire system
+    ARENA.obstacles.filter((c) => c.type === 'brazier').forEach((c) => {
+      this.arenaAccentSources.push({ x: c.x, z: c.z });
     });
 
     // Gates: animated rift portals placed inside each arch
@@ -677,6 +712,131 @@ export class World {
       this.portals.push(portal);
     }
   }
+
+  private setupAccentSystem(): void {
+    for (let i = 0; i < MAX_ACCENTS; i++) {
+      const matOuter = new THREE.SpriteMaterial({
+        map: this.glowTex, color: 0xff6a22, blending: THREE.AdditiveBlending,
+        transparent: true, opacity: 0, depthWrite: false, fog: false,
+      });
+      const outer = new THREE.Sprite(matOuter);
+      outer.scale.setScalar(3.4);
+      outer.visible = false;
+      const matInner = new THREE.SpriteMaterial({
+        map: this.glowTex, color: 0xffd38a, blending: THREE.AdditiveBlending,
+        transparent: true, opacity: 0, depthWrite: false, fog: false,
+      });
+      const inner = new THREE.Sprite(matInner);
+      inner.scale.setScalar(1.15);
+      inner.visible = false;
+      outer.renderOrder = 2;
+      inner.renderOrder = 3;
+      this.scene.add(outer, inner);
+      this.brazierSprites.push({ inner, outer, phase: i * 1.9 + 0.4 });
+      this.accentSlots.push({ active: false, x: 0, y: 0, z: 0, scale: 1, phase: i * 1.9 + 0.4 });
+      if (i < this.brazierLightCount) {
+        const pl = new THREE.PointLight(0xff6e28, 0, 15, 2);
+        pl.position.set(0, 2.4, 0);
+        this.scene.add(pl);
+        this.brazierLights.push(pl);
+      }
+    }
+  }
+
+  /** Places the flame/energy emitters (fire particles, glow sprites, flickering point lights). */
+  setAccentPoints(points: Array<{ x: number; y: number; z: number }>, theme: ThemeDef | null): void {
+    const count = Math.min(MAX_ACCENTS, points.length);
+    this.activeAccentCount = count;
+    this.accentPalette = theme ? theme.glowPalette : 'ember';
+    const outerColor = new THREE.Color(theme ? theme.accentHex : '#ff6a22');
+    const coreColor = new THREE.Color(theme ? theme.accentHex : '#ffd38a').lerp(new THREE.Color(0xffffff), 0.45);
+    const lightColor = new THREE.Color(theme ? theme.accentHex : '#ff6e28');
+    for (let i = 0; i < MAX_ACCENTS; i++) {
+      const slot = this.accentSlots[i];
+      const spr = this.brazierSprites[i];
+      const active = i < count;
+      slot.active = active;
+      if (active) {
+        const p = points[i];
+        slot.x = p.x; slot.y = p.y; slot.z = p.z;
+        slot.scale = this.inLevelEnvironment ? 1.0 : 1.0;
+        this.brazierPoints[i].set(p.x, p.y, p.z);
+        spr.outer.visible = true;
+        spr.inner.visible = true;
+        spr.outer.material.color.copy(outerColor);
+        spr.inner.material.color.copy(coreColor);
+        spr.outer.position.set(p.x, p.y - 0.04, p.z);
+        spr.inner.position.set(p.x, p.y - 0.13, p.z);
+      } else {
+        spr.outer.visible = false;
+        spr.inner.visible = false;
+        this.brazierPoints[i].set(0, -100, 0);
+      }
+    }
+    for (let i = 0; i < this.brazierLights.length; i++) {
+      const light = this.brazierLights[i];
+      light.color.copy(lightColor);
+      if (i < count) {
+        const p = points[i];
+        light.position.set(p.x, p.y + 0.55, p.z);
+        light.distance = 15;
+      }
+    }
+  }
+
+  /** Switches between the circular Arena (theme = null) and procedural level themes. */
+  setEnvironment(theme: ThemeDef | null, shadowExtent = 26): void {
+    const t = theme ?? ARENA_THEME;
+    this.inLevelEnvironment = theme !== null;
+    this.arenaGroup.visible = !theme;
+    for (const p of this.portals) p.visible = !theme;
+    const fog = this.scene.fog as THREE.FogExp2;
+    fog.color.setHex(t.fog.color);
+    fog.density = t.fog.density;
+    const sky = skyUniformsFromTheme(t);
+    for (const k of Object.keys(sky)) {
+      if (k === 'uTime') continue;
+      const cur = this.skyMat.uniforms[k].value;
+      const next = sky[k].value;
+      if (cur && (cur as THREE.Vector3).isVector3) (cur as THREE.Vector3).copy(next as THREE.Vector3);
+      else this.skyMat.uniforms[k].value = next;
+    }
+    this.planetMat.uniforms.uColA.value.setHex(t.planet.colA);
+    this.planetMat.uniforms.uColB.value.setHex(t.planet.colB);
+    this.planetMat.uniforms.uColC.value.setHex(t.planet.colC);
+    this.planetMat.uniforms.uAtmo.value.setHex(t.planet.atmo);
+    this.ringMat.uniforms.uColA.value.setHex(t.planet.ringA);
+    this.ringMat.uniforms.uColB.value.setHex(t.planet.ringB);
+    if (theme) {
+      this.moonMat.uniforms.uColA.value.setHex(t.planet.colB).multiplyScalar(0.5);
+      this.moonMat.uniforms.uColB.value.setHex(t.planet.colB).lerp(new THREE.Color(t.planet.colC), 0.35);
+      this.moonMat.uniforms.uColC.value.setHex(t.planet.colC);
+      this.moonMat.uniforms.uAtmo.value.setHex(t.planet.atmo);
+    } else {
+      this.moonMat.uniforms.uColA.value.setHex(0x1a2d5c);
+      this.moonMat.uniforms.uColB.value.setHex(0x3e6ea8);
+      this.moonMat.uniforms.uColC.value.setHex(0xa5d8ff);
+      this.moonMat.uniforms.uAtmo.value.setHex(0x77e6ff);
+    }
+    this.hemi.color.setHex(t.lights.hemiSky);
+    this.hemi.groundColor.setHex(t.lights.hemiGround);
+    this.hemi.intensity = t.lights.hemiIntensity;
+    this.keyLight.color.setHex(t.lights.key);
+    this.keyLight.intensity = t.lights.keyIntensity;
+    this.fillLight.color.setHex(t.lights.fill);
+    this.fillLight.intensity = t.lights.fillIntensity;
+    this.rimLight.color.setHex(t.lights.rim);
+    this.rimLight.intensity = t.lights.rimIntensity;
+    this.moteMatRef.color.setHex(theme ? t.motes : 0xffffff);
+    const sc = this.keyLight.shadow.camera;
+    sc.left = -shadowExtent; sc.right = shadowExtent; sc.top = shadowExtent; sc.bottom = -shadowExtent;
+    sc.updateProjectionMatrix();
+    if (!theme) {
+      this.setAccentPoints(this.arenaAccentSources.map((b) => ({ x: b.x, y: 1.84, z: b.z })), null);
+    }
+  }
+
+  private readonly moteMatRef: THREE.PointsMaterial;
 
   pulsePortals(amount = 1): void {
     this.portalBoost.value = Math.max(this.portalBoost.value, amount);
@@ -722,18 +882,24 @@ export class World {
       p.material.uniforms.uTime.value = t;
       p.material.uniforms.uIntensity.value = intensity;
     }
-    // brazier light flicker + sprites
+    // accent fire: point lights + additive sprites
     const lights = this.brazierLights;
     for (let i = 0; i < lights.length; i++) {
+      const slot = this.accentSlots[i];
       const f = 0.82 + 0.12 * Math.sin(t * 11.0 + i * 2.3) + 0.08 * Math.sin(t * 17.3 + i * 1.1);
-      lights[i].intensity = 42 * f;
+      lights[i].intensity = slot.active ? 42 * slot.scale * f : 0;
     }
-    for (const b of this.brazierSprites) {
+    for (let i = 0; i < this.brazierSprites.length; i++) {
+      const b = this.brazierSprites[i];
+      const slot = this.accentSlots[i];
+      if (!slot.active) continue;
       const f = 0.88 + 0.1 * Math.sin(t * 9.0 + b.phase) + 0.06 * Math.sin(t * 15.7 + b.phase * 2.0);
-      b.outer.scale.setScalar(3.25 * f);
+      b.outer.position.set(slot.x, slot.y - 0.04, slot.z);
+      b.inner.position.set(slot.x, slot.y - 0.13, slot.z);
+      b.outer.scale.setScalar(3.25 * slot.scale * f);
       b.outer.material.opacity = 0.66 * f;
       b.outer.material.rotation = Math.sin(t * 1.3 + b.phase) * 0.2;
-      b.inner.scale.setScalar(1.05 + 0.22 * Math.sin(t * 12.3 + b.phase));
+      b.inner.scale.setScalar((1.05 + 0.22 * Math.sin(t * 12.3 + b.phase)) * slot.scale);
     }
     // ambient embers
     const pos = this.motePositions;

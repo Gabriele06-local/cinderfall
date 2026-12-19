@@ -1,9 +1,13 @@
 import { formatScore } from './math';
-import type { QualityMode, Records, Settings, WeaponId } from './config';
+import type { CampaignProgress, QualityMode, Records, Settings, WeaponId } from './config';
+import { getTheme } from './level/themes';
+
 export interface UIActions {
   onPlay: () => void;
+  onArena: () => void;
   onResume: () => void;
   onRestart: () => void;
+  onNextLevel: () => void;
   onMenu: () => void;
   onPause: () => void;
   onToggleAudio: () => void;
@@ -14,6 +18,7 @@ export interface UIActions {
 
 export interface WeaponHudState {
   id: WeaponId;
+  name: string;
   ammo: number;
   magazine: number;
   reloading: boolean;
@@ -34,12 +39,27 @@ export interface WaveBannerData {
 
 export interface GameOverData {
   score: number;
-  wave: number;
+  stageLabel: string;
+  stageValue: number;
   kills: number;
   crits: number;
   maxCombo: number;
-  isRecord: boolean;
+  badgeText: string | null;
   subtitle: string;
+  retryLabel: string;
+}
+
+export interface LevelCompleteData {
+  level: number;
+  themeName: string;
+  levelScore: number;
+  bonus: number;
+  totalScore: number;
+  kills: number;
+  timeSeconds: number;
+  isRecord: boolean;
+  nextLevel: number;
+  nextThemeName: string;
 }
 
 const QUALITY_LABEL: Record<QualityMode, string> = {
@@ -55,6 +75,11 @@ function $<T extends Element = HTMLElement>(id: string): T {
   return el as unknown as T;
 }
 
+function formatTime(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
 export class UI {
   readonly touch: boolean;
   private readonly app = $<HTMLDivElement>('app');
@@ -63,6 +88,7 @@ export class UI {
   private readonly hud = $<HTMLDivElement>('hud');
   private readonly pause = $<HTMLElement>('screen-pause');
   private readonly gameover = $<HTMLElement>('screen-gameover');
+  private readonly levelComplete = $<HTMLElement>('screen-levelcomplete');
   private readonly touchControls = $<HTMLDivElement>('touch-controls');
   private readonly controlsPanel = $<HTMLDivElement>('controls-panel');
 
@@ -71,9 +97,14 @@ export class UI {
   private readonly loadingLabel = $<HTMLElement>('loading-label');
   private readonly loadingTip = $<HTMLElement>('loading-tip');
 
+  private readonly hudStageLabel = $<HTMLElement>('hud-stage-label');
   private readonly hudWaveNum = $<HTMLElement>('hud-wave-num');
   private readonly hudWaveLeft = $<HTMLElement>('hud-enemies-left');
   private readonly hudWaveFill = $<HTMLElement>('hud-wave-fill');
+  private readonly hudObjective = $<HTMLElement>('hud-objective');
+  private readonly hudObjectiveText = $<HTMLElement>('hud-objective-text');
+  private readonly hudObjectiveDist = $<HTMLElement>('hud-objective-dist');
+  private readonly hudObjectiveArrow = $<HTMLElement>('hud-objective-arrow');
   private readonly hudScore = $<HTMLElement>('hud-score');
   private readonly hudCombo = $<HTMLElement>('hud-combo');
   private readonly hudComboX = $<HTMLElement>('hud-combo-x');
@@ -97,6 +128,7 @@ export class UI {
   private readonly hitmarker = $<HTMLElement>('hitmarker');
   private readonly reloadLabel = $<HTMLElement>('reload-label');
   private readonly reloadRingFg = $<SVGCircleElement>('reload-ring-fg');
+  private readonly scopeRange = $<HTMLElement>('scope-range');
   private readonly waveBanner = $<HTMLElement>('wave-banner');
   private readonly waveBannerEyebrow = $<HTMLElement>('wave-banner-eyebrow');
   private readonly waveBannerTitle = $<HTMLElement>('wave-banner-title');
@@ -134,17 +166,14 @@ export class UI {
     crosshairKey: '',
     bannerKey: '',
     bossKey: '',
+    objectiveKey: '',
+    scopeKey: '',
   };
 
   constructor(private readonly actions: UIActions, touch: boolean) {
     this.touch = touch;
     document.body.classList.toggle('is-touch', touch);
-    if (touch) {
-      document.body.classList.add('is-touch');
-    }
-    if (!touch) {
-      this.playKeyHint.hidden = false;
-    }
+    if (!touch) this.playKeyHint.hidden = false;
     this.bind();
     this.reloadRingFg.style.strokeDasharray = `${this.reloadRingLen}`;
     this.reloadRingFg.style.strokeDashoffset = `${this.reloadRingLen}`;
@@ -160,15 +189,18 @@ export class UI {
       });
     };
     click('btn-play', () => this.actions.onPlay());
+    click('btn-arena', () => this.actions.onArena());
     click('btn-resume', () => this.actions.onResume());
     click('btn-restart-pause', () => this.actions.onRestart());
     click('btn-menu-pause', () => this.actions.onMenu());
     click('btn-retry', () => this.actions.onRestart());
     click('btn-menu-gameover', () => this.actions.onMenu());
+    click('btn-next-level', () => this.actions.onNextLevel());
+    click('btn-menu-levelcomplete', () => this.actions.onMenu());
     click('btn-hud-pause', () => { if (!this.pause.hidden) return; this.actions.onPause(); });
     for (const id of ['btn-quality', 'btn-quality-pause']) click(id, () => this.actions.onCycleQuality());
     for (const id of ['btn-audio', 'btn-audio-pause', 'btn-hud-audio']) click(id, () => this.actions.onToggleAudio());
-    click('btn-fullscreen', () => this.actions.onFullscreen());
+    for (const id of ['btn-fullscreen', 'btn-fullscreen-pause', 'btn-hud-fullscreen']) click(id, () => this.actions.onFullscreen());
 
     this.btnControls.addEventListener('click', () => {
       if (this.controlsPanel.hidden) this.openControls();
@@ -222,9 +254,10 @@ export class UI {
     const tips = [
       'Suggerimento: colpisci il nucleo luminoso per infliggere danni critici.',
       'Suggerimento: lo Scatto ti rende invulnerabile per un istante. Usalo bene.',
-      'Suggerimento: il BREACHER si ricarica col tempo. Sfoggalo a distanza ravvicinata.',
-      'Suggerimento: ogni eliminazione ravvicinata aumenta il moltiplicatore COMBO.',
-      'Suggerimento: i COLOSSI annunciano lo schianto con un cerchio infuocato.',
+      'Suggerimento: lo Shotgun si rigenera col tempo. Sfoggalo a distanza ravvicinata.',
+      'Suggerimento: lo Sniper trapassa i nemici allineati. Mira al nucleo con il tasto destro.',
+      'Suggerimento: i COLOSSI annunciano lo schianto con un cerchio infuocato: scatta via.',
+      'Suggerimento: ogni livello è generato proceduralmente. I progressi vengono salvati da soli.',
     ];
     this.loadingTip.textContent = tips[Math.floor(Math.random() * tips.length)];
   }
@@ -234,12 +267,11 @@ export class UI {
     window.setTimeout(() => { this.loading.hidden = true; }, 620);
   }
 
-  // ------------------------------------------------------------ screens
+  // ------------------------------------------------------------ settings / records / campaign
   syncSettings(settings: Settings): void {
     const q = QUALITY_LABEL[settings.quality];
     for (const id of ['btn-quality', 'btn-quality-pause']) {
-      const el = $(id);
-      el.innerHTML = `QUALITÀ <b>${q}</b>`;
+      $(id).innerHTML = `QUALITÀ <b>${q}</b>`;
     }
     const audio = settings.muted ? 'OFF' : 'ON';
     $('btn-audio').innerHTML = `AUDIO <b>${audio}</b>`;
@@ -255,31 +287,81 @@ export class UI {
     $('menu-totalkills').textContent = formatScore(records.totalKills);
   }
 
+  /** Updates the primary campaign CTA and progress strip in the menu. */
+  syncCampaign(progress: CampaignProgress): void {
+    const level = Math.max(1, progress.currentLevel);
+    const theme = getTheme(level);
+    const hasProgress = progress.levelSeed > 0 || progress.currentLevel > 1 || progress.totalScore > 0 || progress.bossesDefeated > 0 || progress.unlockedLevel > 1;
+    const label = $('btn-play-label');
+    if (hasProgress) label.textContent = `CONTINUA · LIV. ${String(level).padStart(2, '0')}`;
+    else label.textContent = 'GIOCA CAMPAGNA';
+    const text = $('menu-progress-text');
+    if (hasProgress) {
+      text.textContent = `CAMPAGNA · LIVELLO ${String(level).padStart(2, '0')} — ${theme.name} · ${formatScore(progress.totalScore)} PT · BOSS ${progress.bossesDefeated}`;
+    } else {
+      text.textContent = '3 ARMI · MAPPE PROCEDURALI · BOSS OCCASIONALI · SALVATAGGIO AUTOMATICO';
+    }
+  }
+
+  setFullscreenButtonLabels(active: boolean, pseudo = false): void {
+    const text = active ? 'ESCI FULLSCREEN' : 'SCHERMO INTERO';
+    const label = $('btn-fullscreen-label');
+    if (label) label.textContent = text;
+    for (const el of document.querySelectorAll<HTMLElement>('.btn-fullscreen-label')) el.textContent = text;
+    const hud = $('btn-hud-fullscreen');
+    hud.setAttribute('aria-label', active ? 'Esci da schermo intero' : 'Attiva schermo intero');
+    $('btn-fullscreen').setAttribute('aria-pressed', String(active));
+    $('btn-fullscreen-pause').setAttribute('aria-pressed', String(active));
+    hud.setAttribute('aria-pressed', String(active));
+    document.body.classList.toggle('is-fullscreen', active && !pseudo);
+    document.body.classList.toggle('is-pseudo-fullscreen', active && pseudo);
+  }
+
+  // ------------------------------------------------------------ screens
   private hideOverlays(): void {
     this.pause.hidden = true;
     this.gameover.hidden = true;
+    this.levelComplete.hidden = true;
     this.controlsPanel.hidden = true;
     this.btnControls.setAttribute('aria-expanded', 'false');
   }
 
+  /** Re-enables the in-play flags (scroll/zoom lock, HUD states) when resuming from pause. */
+  setPlayingActive(playing: boolean): void {
+    this.setPlayingFlags(playing);
+  }
+
+  private setPlayingFlags(playing: boolean): void {
+    document.body.classList.toggle('is-playing', playing);
+    document.documentElement.classList.toggle('is-playing', playing);
+  }
+
+  private hideToast(): void {
+    window.clearTimeout(this.toastTimer);
+    this.toast.classList.remove('is-visible');
+  }
+
   showMenu(): void {
     this.hideOverlays();
+    this.hideToast();
     this.hud.hidden = true;
     this.touchControls.hidden = true;
     this.menu.hidden = false;
     this.app.dataset.mode = 'menu';
-    document.body.classList.remove('is-playing');
+    this.setPlayingFlags(false);
+    document.body.classList.remove('is-scoped');
     this.blurActive();
     this.setGameplayFx(0, false, false);
   }
 
   showGameplay(): void {
     this.hideOverlays();
+    this.hideToast();
     this.menu.hidden = true;
     this.hud.hidden = false;
     this.touchControls.hidden = !this.touch;
     this.app.dataset.mode = 'playing';
-    document.body.classList.add('is-playing');
+    this.setPlayingFlags(true);
     this.blurActive();
     this.cache.waveKey = '';
     this.cache.score = -1;
@@ -290,13 +372,16 @@ export class UI {
     this.cache.reloadProgress = -1;
     this.cache.crosshairKey = '';
     this.cache.bossKey = '';
+    this.cache.objectiveKey = '';
     this.bossBar.hidden = true;
+    this.hudObjective.hidden = true;
+    document.body.classList.remove('is-scoped');
   }
 
   showPause(): void {
     this.pause.hidden = false;
     this.app.dataset.mode = 'paused';
-    document.body.classList.remove('is-playing');
+    this.setPlayingFlags(false);
     window.setTimeout(() => $('btn-resume').focus({ preventScroll: true }), 30);
   }
 
@@ -306,20 +391,47 @@ export class UI {
   }
 
   showGameOver(data: GameOverData): void {
-    this.pause.hidden = true;
+    this.hideOverlays();
+    this.hideToast();
     this.hud.hidden = true;
     this.touchControls.hidden = true;
     this.gameover.hidden = false;
     this.app.dataset.mode = 'gameover';
-    document.body.classList.remove('is-playing');
+    this.setPlayingFlags(false);
+    document.body.classList.remove('is-scoped');
     $('go-score').textContent = formatScore(data.score);
-    $('go-wave').textContent = String(data.wave).padStart(2, '0');
+    $('go-stage-label').textContent = data.stageLabel;
+    $('go-stage-val').textContent = String(data.stageValue).padStart(2, '0');
     $('go-kills').textContent = formatScore(data.kills);
     $('go-crits').textContent = formatScore(data.crits);
     $('go-combo').textContent = `x${data.maxCombo}`;
     $('gameover-sub').textContent = data.subtitle;
-    $('go-record').hidden = !data.isRecord;
+    const badge = $('go-record');
+    badge.hidden = !data.badgeText;
+    if (data.badgeText) badge.textContent = `◆ ${data.badgeText} ◆`;
+    $('btn-retry-label').textContent = data.retryLabel;
     window.setTimeout(() => $('btn-retry').focus({ preventScroll: true }), 40);
+  }
+
+  showLevelComplete(data: LevelCompleteData): void {
+    this.hideOverlays();
+    this.hideToast();
+    this.hud.hidden = true;
+    this.touchControls.hidden = true;
+    this.levelComplete.hidden = false;
+    this.app.dataset.mode = 'levelcomplete';
+    this.setPlayingFlags(false);
+    document.body.classList.remove('is-scoped');
+    $('lc-title').textContent = `LIVELLO ${String(data.level).padStart(2, '0')} COMPLETATO`;
+    $('lc-sub').textContent = `${data.themeName} · Portale attraversato`;
+    $('lc-score').textContent = formatScore(data.levelScore);
+    $('lc-bonus').textContent = `+${formatScore(data.bonus)}`;
+    $('lc-total').textContent = formatScore(data.totalScore);
+    $('lc-kills').textContent = formatScore(data.kills);
+    $('lc-time').textContent = formatTime(data.timeSeconds);
+    $('lc-badge').hidden = !data.isRecord;
+    $('lc-next').textContent = `PROSSIMO SETTORE · ${data.nextThemeName} · LIVELLO ${String(data.nextLevel).padStart(2, '0')}`;
+    window.setTimeout(() => $('btn-next-level').focus({ preventScroll: true }), 40);
   }
 
   clearWaveBanner(): void {
@@ -331,14 +443,29 @@ export class UI {
   }
 
   // ------------------------------------------------------------ HUD
-  setWave(wave: number, remaining: number, total: number, isBoss: boolean): void {
+  setWave(wave: number, remaining: number, total: number, isBoss: boolean, stageLabel = 'ONDATA'): void {
     const defeat = total > 0 ? Math.max(0, Math.min(1, 1 - remaining / total)) : 1;
-    const key = `${wave}|${remaining}|${total}|${isBoss ? 1 : 0}`;
+    const key = `${stageLabel}|${wave}|${remaining}|${total}|${isBoss ? 1 : 0}`;
     if (key === this.cache.waveKey) return;
     this.cache.waveKey = key;
+    this.hudStageLabel.textContent = stageLabel;
     this.hudWaveNum.textContent = `${String(wave).padStart(2, '0')}${isBoss ? ' α' : ''}`;
     this.hudWaveLeft.textContent = String(Math.max(0, remaining));
     this.hudWaveFill.style.transform = `scaleX(${defeat})`;
+  }
+
+  setObjective(visible: boolean, text: string, distanceMeters: number, relativeAngle: number, exitActive: boolean): void {
+    const dist = Math.max(0, Math.round(distanceMeters));
+    const angleStep = Math.round((relativeAngle / Math.PI) * 36) / 36;
+    const key = `${visible}|${text}|${dist}|${angleStep}|${exitActive}`;
+    if (key === this.cache.objectiveKey) return;
+    this.cache.objectiveKey = key;
+    this.hudObjective.hidden = !visible;
+    if (!visible) return;
+    this.hudObjectiveText.textContent = text;
+    this.hudObjectiveDist.textContent = exitActive ? `${dist}m` : '';
+    this.hudObjective.classList.toggle('is-exit', exitActive);
+    this.hudObjectiveArrow.style.transform = `rotate(${relativeAngle}rad)`;
   }
 
   setScore(score: number, bump = false): void {
@@ -406,11 +533,12 @@ export class UI {
     const key = `${state.id}|${state.ammo}|${state.magazine}|${state.reloading}|${state.empty}|${state.status}|${state.otherLabel}`;
     if (key !== this.cache.weaponKey) {
       this.cache.weaponKey = key;
-      this.hudWeapon.classList.toggle('weapon-scatter', state.id === 'scatter');
-      this.hudWeapon.classList.toggle('weapon-pulse', state.id === 'pulse');
+      this.hudWeapon.classList.toggle('weapon-assault', state.id === 'assault');
+      this.hudWeapon.classList.toggle('weapon-shotgun', state.id === 'shotgun');
+      this.hudWeapon.classList.toggle('weapon-sniper', state.id === 'sniper');
       this.hudWeapon.classList.toggle('is-reloading', state.reloading);
       this.hudWeapon.classList.toggle('is-empty', state.empty && !state.reloading);
-      this.hudWeaponName.textContent = state.id === 'pulse' ? 'VX-9 PULSE' : 'BR-6 BREACHER';
+      this.hudWeaponName.textContent = state.name;
       this.hudAmmo.textContent = String(state.ammo);
       this.hudAmmoMax.textContent = String(state.magazine);
       this.hudWeaponStatus.textContent = state.status;
@@ -447,6 +575,14 @@ export class UI {
   }
   private reloadLabelVisible = false;
   private lastWeaponId: WeaponId | '' = '';
+
+  setScoped(scoped: boolean, rangeText = '—'): void {
+    const key = `${scoped}|${rangeText}`;
+    if (key === this.cache.scopeKey) return;
+    this.cache.scopeKey = key;
+    document.body.classList.toggle('is-scoped', scoped);
+    if (scoped) this.scopeRange.textContent = rangeText;
+  }
 
   setCrosshair(aiming: boolean, firing: boolean, hidden: boolean): void {
     const key = `${aiming}|${firing}|${hidden}`;

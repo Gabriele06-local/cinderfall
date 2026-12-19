@@ -13,6 +13,7 @@ export interface GameTextures {
 export interface LoadedAssets {
   arena: THREE.Group;
   sky: THREE.Group;
+  kit: THREE.Group;
   weapons: Record<WeaponId, THREE.Group>;
   enemies: Record<EnemyKind, THREE.Group>;
   textures: GameTextures;
@@ -23,8 +24,10 @@ type ProgressFn = (progress: number, label?: string) => void;
 const FILES: Array<{ key: string; url: string }> = [
   { key: 'arena', url: 'arena.glb' },
   { key: 'sky', url: 'sky_islands.glb' },
-  { key: 'weapon_pulse', url: 'weapon_pulse.glb' },
-  { key: 'weapon_scatter', url: 'weapon_scatter.glb' },
+  { key: 'kit', url: 'level_kit.glb' },
+  { key: 'weapon_assault', url: 'weapon_assault.glb' },
+  { key: 'weapon_shotgun', url: 'weapon_shotgun.glb' },
+  { key: 'weapon_sniper', url: 'weapon_sniper.glb' },
   { key: 'enemy_stalker', url: 'enemy_stalker.glb' },
   { key: 'enemy_warden', url: 'enemy_warden.glb' },
   { key: 'enemy_colossus', url: 'enemy_colossus.glb' },
@@ -36,6 +39,7 @@ const EMISSIVE: Record<string, { color: number; intensity: number; base?: number
   Mat_EmberHot: { color: 0xff821e, intensity: 2.25, base: 0x301004 },
   Mat_RuneCyan: { color: 0x14b6ff, intensity: 1.65, base: 0x05151f },
   Gun_Cyan: { color: 0x14c4ff, intensity: 1.8, base: 0x04121a },
+  Gun_Lens: { color: 0xaef4ff, intensity: 2.6, base: 0x06222c },
   Scatter_Ember: { color: 0xff6a18, intensity: 2.0, base: 0x1e0a03 },
   Enemy_Ember: { color: 0xff4a0e, intensity: 1.9, base: 0x220903 },
   Enemy_EmberHot: { color: 0xff7f1c, intensity: 2.35, base: 0x301003 },
@@ -317,14 +321,16 @@ export async function loadAssets(renderer: THREE.WebGLRenderer, onProgress: Prog
 
   configureTree(raw.arena, 'arena');
   configureTree(raw.sky, 'sky');
-  configureTree(raw.weapon_pulse, 'weapon');
-  configureTree(raw.weapon_scatter, 'weapon');
+  configureTree(raw.weapon_assault, 'weapon');
+  configureTree(raw.weapon_shotgun, 'weapon');
+  configureTree(raw.weapon_sniper, 'weapon');
   for (const k of ['enemy_stalker', 'enemy_warden', 'enemy_colossus'] as const) configureTree(raw[k], 'enemy');
 
   return {
     arena: raw.arena,
     sky: raw.sky,
-    weapons: { pulse: raw.weapon_pulse, scatter: raw.weapon_scatter },
+    kit: raw.kit,
+    weapons: { assault: raw.weapon_assault, shotgun: raw.weapon_shotgun, sniper: raw.weapon_sniper },
     enemies: { stalker: raw.enemy_stalker, warden: raw.enemy_warden, colossus: raw.enemy_colossus },
     textures,
   };

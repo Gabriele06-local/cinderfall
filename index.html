@@ -2,16 +2,16 @@
 <html lang="it">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#050810" />
-    <meta name="description" content="CINDERFALL — FPS arcade 3D: sopravvivi alle ondate nell'arena delle ceneri. Giocabile su desktop e mobile." />
-    <meta property="og:title" content="CINDERFALL — Arena Arcade FPS" />
-    <meta property="og:description" content="Sopravvivi alle ondate. Brucia i mostri. Non fermarti. FPS arcade 3D per desktop e mobile." />
+    <meta name="description" content="CINDERFALL — FPS arcade 3D: campagna procedurale a livelli con 4 temi, boss e autosalvataggio, Arena Infinita e 3 armi. Giocabile su desktop e mobile." />
+    <meta property="og:title" content="CINDERFALL — FPS Arcade Procedurale" />
+    <meta property="og:description" content="Campagna procedurale, boss, tre armi e Arena Infinita. FPS arcade 3D per desktop e mobile." />
     <meta property="og:type" content="website" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <title>CINDERFALL — Arena Arcade FPS</title>
+    <title>CINDERFALL — FPS Arcade Procedurale</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   </head>
   <body>
@@ -58,7 +58,7 @@
 
         <div class="menu-layout">
           <div class="menu-hero">
-            <div class="eyebrow"><span class="pulse-dot"></span> ARCADE FPS · ARENA ROGUE</div>
+            <div class="eyebrow"><span class="pulse-dot"></span> ARCADE FPS · CAMPAGNA PROCEDURALE</div>
             <h1 class="logo" aria-label="CINDERFALL">
               <span class="logo__cinder">CINDER</span><span class="logo__fall">FALL</span>
             </h1>
@@ -69,17 +69,22 @@
                 <span class="btn__icon" aria-hidden="true">
                   <svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg>
                 </span>
-                <span class="btn__label">GIOCA ORA</span>
+                <span class="btn__label" id="btn-play-label">GIOCA CAMPAGNA</span>
                 <span class="btn__meta" id="play-key-hint"><kbd>INVIO</kbd></span>
               </button>
-              <button id="btn-controls" class="btn btn--ghost btn--lg" type="button" aria-expanded="false" aria-controls="controls-panel">
-                <span class="btn__label">COMANDI</span>
+              <button id="btn-arena" class="btn btn--ghost btn--lg" type="button">
+                <span class="btn__label">ARENA INFINITA</span>
               </button>
+            </div>
+            <div class="menu-progress" id="menu-progress">
+              <span class="pulse-dot pulse-dot--amber"></span>
+              <span id="menu-progress-text">3 ARMI · MAPPE PROCEDURALI · BOSS OCCASIONALI</span>
             </div>
             <div class="menu-quickhints" id="menu-quickhints">
               <div class="quickhint"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>Muoviti</span></div>
               <div class="quickhint"><kbd>Mouse</kbd><span>Mira</span></div>
               <div class="quickhint"><kbd>Click</kbd><span>Spara</span></div>
+              <div class="quickhint"><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><span>Armi</span></div>
               <div class="quickhint"><kbd>Shift</kbd><span>Scatto</span></div>
             </div>
           </div>
@@ -116,11 +121,12 @@
 
         <footer class="menu-footer">
           <div class="menu-settings">
+            <button id="btn-controls" class="chip-btn" type="button" aria-expanded="false" aria-controls="controls-panel">COMANDI</button>
             <button id="btn-quality" class="chip-btn" type="button">QUALITÀ <b>AUTO</b></button>
             <button id="btn-audio" class="chip-btn" type="button">AUDIO <b>ON</b></button>
-            <button id="btn-fullscreen" class="chip-btn" type="button">SCHERMO INTERO</button>
+            <button id="btn-fullscreen" class="chip-btn" type="button"><span id="btn-fullscreen-label">SCHERMO INTERO</span></button>
           </div>
-          <span class="menu-version">BUILD 1.0 · THREE.JS · BLENDER ASSETS</span>
+          <span class="menu-version">BUILD 2.0 · CAMPAGNA PROCEDURALE · THREE.JS · BLENDER</span>
         </footer>
 
         <!-- Controls panel -->
@@ -136,27 +142,29 @@
           </div>
           <div class="controls-grid" id="controls-desktop">
             <div class="control-item"><div class="keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></div><span>Movimento</span></div>
-            <div class="control-item"><div class="keys"><kbd>Mouse</kbd></div><span>Mira</span></div>
-            <div class="control-item"><div class="keys"><kbd>Tasto sx</kbd></div><span>Spara</span></div>
-            <div class="control-item"><div class="keys"><kbd>Tasto dx</kbd></div><span>Mira precisa</span></div>
+            <div class="control-item"><div class="keys"><kbd>Mouse</kbd></div><span>Mira (anche mentre spari)</span></div>
+            <div class="control-item"><div class="keys"><kbd>Tasto sx</kbd></div><span>Spara (tieni premuto)</span></div>
+            <div class="control-item"><div class="keys"><kbd>Tasto dx</kbd></div><span>Mira precisa / cecchino</span></div>
             <div class="control-item"><div class="keys"><kbd>Shift</kbd></div><span>Scatto evasivo</span></div>
             <div class="control-item"><div class="keys"><kbd>Spazio</kbd></div><span>Salto</span></div>
-            <div class="control-item"><div class="keys"><kbd>1</kbd><kbd>2</kbd><kbd>Q</kbd></div><span>Cambia arma</span></div>
+            <div class="control-item"><div class="keys"><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><kbd>Q</kbd></div><span>Assault / Shotgun / Sniper</span></div>
             <div class="control-item"><div class="keys"><kbd>R</kbd></div><span>Ricarica</span></div>
-            <div class="control-item"><div class="keys"><kbd>Esc</kbd></div><span>Pausa</span></div>
-            <div class="control-item"><div class="keys"><kbd>M</kbd></div><span>Muto</span></div>
+            <div class="control-item"><div class="keys"><kbd>Esc</kbd></div><span>Pausa / Fullscreen</span></div>
+            <div class="control-item"><div class="keys"><kbd>M</kbd></div><span>Muto audio</span></div>
           </div>
           <div class="controls-touch-note" id="controls-touch">
             <div class="control-item"><div class="keys"><kbd>Stick sx</kbd></div><span>Muoviti</span></div>
-            <div class="control-item"><div class="keys"><kbd>Trascina a dx</kbd></div><span>Mira</span></div>
+            <div class="control-item"><div class="keys"><kbd>Trascina a dx</kbd></div><span>Mira (anche mentre spari)</span></div>
             <div class="control-item"><div class="keys"><kbd>FUOCO</kbd></div><span>Spara (tieni premuto)</span></div>
+            <div class="control-item"><div class="keys"><kbd>MIRA</kbd></div><span>Mira precisa / cecchino</span></div>
             <div class="control-item"><div class="keys"><kbd>SCATTO</kbd></div><span>Scatto evasivo</span></div>
-            <div class="control-item"><div class="keys"><kbd>ARMA</kbd></div><span>Cambia arma</span></div>
+            <div class="control-item"><div class="keys"><kbd>ARMA</kbd></div><span>Assault → Shotgun → Sniper</span></div>
+            <div class="control-item"><div class="keys"><kbd>⛶</kbd></div><span>Fullscreen on/off (in alto a dx)</span></div>
           </div>
           <div class="controls-tips">
             <div class="tip"><b>01 · MIRA AL NUCLEO</b><span>I punti luminosi sono punti deboli: danni critici e punteggio maggiorato.</span></div>
-            <div class="tip"><b>02 · CAMPIA LE ARMI</b><span>Il PULSE è preciso e infinito. Il BREACHER fa male da vicino e si ricarica col tempo.</span></div>
-            <div class="tip"><b>03 · SCATTA ATTRAVERSO</b><span>Durante lo scatto sei invulnerabile: usa il tempismo contro i proiettili e gli schianti.</span></div>
+            <div class="tip"><b>02 · TRE ARMI, TRE STILI</b><span>Assault è affidabile, Shotgun domina da vicino, Sniper trapassa i nemici allineati.</span></div>
+            <div class="tip"><b>03 · SCATTA ATTRAVERSO</b><span>Durante lo scatto sei invulnerabile: usa il tempismo contro proiettili e schianti.</span></div>
           </div>
           <div class="controls-sensitivity">
             <label for="sensitivity">Sensibilità di mira <output id="sensitivity-value">1.00</output></label>
@@ -165,16 +173,34 @@
         </div>
       </section>
 
+      <!-- SNIPER SCOPE OVERLAY (above FX layer, below HUD and touch controls) -->
+      <div id="scope-overlay" class="scope-overlay" aria-hidden="true">
+        <div class="scope-rim"></div>
+        <div class="scope-line scope-line--h"></div>
+        <div class="scope-line scope-line--v"></div>
+        <div class="scope-ticks scope-ticks--h"></div>
+        <div class="scope-ticks scope-ticks--v"></div>
+        <div class="scope-dot"></div>
+        <div class="scope-info"><span>SR-7 · 4.5×</span><span id="scope-range">—</span></div>
+      </div>
+
       <!-- HUD -->
       <div id="hud" hidden>
         <div class="hud-top">
           <div class="hud-wave">
-            <div class="hud-eyebrow">ONDATA</div>
+            <div class="hud-eyebrow" id="hud-stage-label">ONDATA</div>
             <div class="hud-wave__row">
               <span class="hud-wave__num" id="hud-wave-num">01</span>
               <span class="hud-wave__left"><b id="hud-enemies-left">0</b> NEMICI</span>
             </div>
             <div class="hud-wave__progress"><i id="hud-wave-fill"></i></div>
+            <div class="hud-objective" id="hud-objective" hidden>
+              <span class="hud-objective__arrow" id="hud-objective-arrow" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><path d="M12 3 4.5 13H9v8h6v-8h4.5z" fill="currentColor"/></svg>
+              </span>
+              <span class="hud-objective__text" id="hud-objective-text">ELIMINA I NEMICI</span>
+              <b class="hud-objective__dist" id="hud-objective-dist"></b>
+            </div>
           </div>
 
           <div class="hud-score">
@@ -188,6 +214,10 @@
           </div>
 
           <div class="hud-actions">
+            <button id="btn-hud-fullscreen" class="icon-btn hud-fs-btn" type="button" aria-label="Attiva o disattiva schermo intero">
+              <svg viewBox="0 0 24 24" class="icon-fs-enter"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <svg viewBox="0 0 24 24" class="icon-fs-exit"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
             <button id="btn-hud-audio" class="icon-btn" type="button" aria-label="Attiva o disattiva audio">
               <svg viewBox="0 0 24 24" class="icon-audio-on"><path d="M3.5 9v6h4l4.5 4V5L7.5 9h-4z" fill="currentColor"/><path d="m14.6 9.3 2.7 2.7-2.7 2.7M17.6 6.7 21 12l-3.4 5.3" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
               <svg viewBox="0 0 24 24" class="icon-audio-off"><path d="M3.5 9v6h4l4.5 4V5L7.5 9h-4z" fill="currentColor"/><path d="m15.5 9.5 4.5 5.5m0-5.5L15.5 15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
@@ -225,11 +255,12 @@
 
         <div class="hud-weapon" id="hud-weapon">
           <div class="hud-weapon__tabs">
-            <button class="weapon-tab is-active" data-weapon="pulse" type="button" tabindex="-1"><kbd>1</kbd><span>VX-9 PULSE</span></button>
-            <button class="weapon-tab" data-weapon="scatter" type="button" tabindex="-1"><kbd>2</kbd><span>BR-6 BREACHER</span></button>
+            <button class="weapon-tab is-active" data-weapon="assault" type="button" tabindex="-1"><kbd>1</kbd><span>ASSAULT</span></button>
+            <button class="weapon-tab" data-weapon="shotgun" type="button" tabindex="-1"><kbd>2</kbd><span>SHOTGUN</span></button>
+            <button class="weapon-tab" data-weapon="sniper" type="button" tabindex="-1"><kbd>3</kbd><span>SNIPER</span></button>
           </div>
           <div class="hud-weapon__main">
-            <div class="hud-weapon__name" id="hud-weapon-name">VX-9 PULSE</div>
+            <div class="hud-weapon__name" id="hud-weapon-name">AR-9 ASSAULT RIFLE</div>
             <div class="hud-weapon__ammo"><span id="hud-ammo">32</span><span class="hud-weapon__slash">/</span><span id="hud-ammo-max">32</span></div>
             <div class="hud-weapon__status">
               <span id="hud-weapon-status">PRONTO</span>
@@ -279,10 +310,15 @@
             <svg viewBox="0 0 24 24"><path d="M13.5 3 5 13.5h5L9.5 21 19 10h-5.5z" fill="currentColor"/></svg>
             <span>SCATTO</span>
           </button>
+          <button id="btn-touch-aim" class="touch-btn touch-btn--aim" type="button" aria-label="Mira precisa">
+            <span class="touch-btn__ring"></span>
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="2.2" fill="currentColor"/><path d="M12 2v3.2M12 18.8V22M2 12h3.2M18.8 12H22" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+            <span>MIRA</span>
+          </button>
           <button id="btn-touch-switch" class="touch-btn touch-btn--switch" type="button" aria-label="Cambia arma">
             <span class="touch-btn__ring"></span>
             <svg viewBox="0 0 24 24"><path d="M4 8h13l-3-3m6 11H7l3 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            <span id="touch-switch-label">BREACHER</span>
+            <span id="touch-switch-label">SHOTGUN</span>
           </button>
           <button id="btn-touch-fire" class="touch-btn touch-btn--fire" type="button" aria-label="Spara">
             <span class="touch-btn__ring"></span>
@@ -304,6 +340,7 @@
             <button id="btn-menu-pause" class="btn btn--ghost btn--lg" type="button"><span class="btn__label">MENU</span></button>
           </div>
           <div class="panel-settings">
+            <button id="btn-fullscreen-pause" class="chip-btn" type="button"><span class="btn-fullscreen-label">SCHERMO INTERO</span></button>
             <button id="btn-quality-pause" class="chip-btn" type="button">QUALITÀ <b>AUTO</b></button>
             <button id="btn-audio-pause" class="chip-btn" type="button">AUDIO <b>ON</b></button>
           </div>
@@ -322,7 +359,7 @@
             <div id="go-record" class="record-badge" hidden>◆ NUOVO RECORD ◆</div>
           </div>
           <div class="go-stats">
-            <div><span>ONDATA</span><b id="go-wave">01</b></div>
+            <div><span id="go-stage-label">ONDATA</span><b id="go-stage-val">01</b></div>
             <div><span>ELIMINATI</span><b id="go-kills">0</b></div>
             <div><span>COLPI CRITICI</span><b id="go-crits">0</b></div>
             <div><span>COMBO MAX</span><b id="go-combo">x1</b></div>
@@ -330,11 +367,41 @@
           <div class="panel-actions panel-actions--row">
             <button id="btn-retry" class="btn btn--primary btn--xl" type="button">
               <span class="btn__icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg></span>
-              <span class="btn__label">RICOMINCIA</span>
+              <span class="btn__label" id="btn-retry-label">RICOMINCIA</span>
               <span class="btn__meta"><kbd>INVIO</kbd></span>
             </button>
             <button id="btn-menu-gameover" class="btn btn--ghost btn--lg" type="button"><span class="btn__label">MENU</span></button>
           </div>
+        </div>
+      </section>
+
+      <!-- LEVEL COMPLETE -->
+      <section id="screen-levelcomplete" class="screen screen--overlay" hidden>
+        <div class="levelcomplete-wrap">
+          <div class="eyebrow"><span class="pulse-dot"></span> SETTORE LIBERATO</div>
+          <h2 class="levelcomplete-title" id="lc-title">LIVELLO 01 COMPLETATO</h2>
+          <p class="levelcomplete-sub" id="lc-sub">Fonderia d'Ossidiana · Portale attraversato</p>
+          <div class="levelcomplete-score">
+            <div class="label">PUNTEGGIO LIVELLO</div>
+            <div class="levelcomplete-score__value" id="lc-score">0</div>
+            <div id="lc-badge" class="record-badge" hidden>◆ NUOVO RECORD DI SETTORE ◆</div>
+          </div>
+          <div class="go-stats lc-stats">
+            <div><span>BONUS SETTORE</span><b id="lc-bonus">+0</b></div>
+            <div><span>TOTALE CAMPAGNA</span><b id="lc-total">0</b></div>
+            <div><span>ELIMINATI</span><b id="lc-kills">0</b></div>
+            <div><span>TEMPO</span><b id="lc-time">0:00</b></div>
+          </div>
+          <p class="levelcomplete-next" id="lc-next">PROSSIMO SETTORE · CRIPTA GLACIALE</p>
+          <div class="panel-actions panel-actions--row">
+            <button id="btn-next-level" class="btn btn--primary btn--xl" type="button">
+              <span class="btn__icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg></span>
+              <span class="btn__label">LIVELLO SUCCESSIVO</span>
+              <span class="btn__meta"><kbd>INVIO</kbd></span>
+            </button>
+            <button id="btn-menu-levelcomplete" class="btn btn--ghost btn--lg" type="button"><span class="btn__label">MENU</span></button>
+          </div>
+          <p class="levelcomplete-saved">PROGRESSI SALVATI AUTOMATICAMENTE</p>
         </div>
       </section>
 

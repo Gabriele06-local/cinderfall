@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { WAVE } from './config';
+import { ArenaCollision } from './collision';
+import type { CollisionWorld } from './collision';
 
 interface Pickup {
   group: THREE.Group;
@@ -23,6 +25,11 @@ export interface PickupCallbacks {
 
 export class PickupSystem {
   private readonly pickups: Pickup[] = [];
+  private collision: CollisionWorld = new ArenaCollision();
+
+  setCollision(collision: CollisionWorld): void {
+    this.collision = collision;
+  }
 
   constructor(scene: THREE.Scene, glowTex: THREE.Texture, maxPickups = 10) {
     const crystalMat = new THREE.MeshStandardMaterial({
@@ -109,11 +116,10 @@ export class PickupSystem {
             p.vy = 0;
           }
         }
-        // keep inside play area
-        const rad = Math.hypot(p.x, p.z);
-        if (rad > 18.4) {
-          p.x *= 18.4 / rad; p.z *= 18.4 / rad;
-        }
+        // keep inside the playable region (arena radius or generated floor cells)
+        const probe = { x: p.x, z: p.z };
+        this.collision.pickupClamp(probe);
+        p.x = probe.x; p.z = probe.z;
       } else {
         p.y = 1.08 + Math.sin(p.age * 2.8 + p.phase) * 0.14;
       }

@@ -1,12 +1,20 @@
 import * as THREE from 'three';
-import { ARENA, COLORS, ENEMIES } from './config';
+import { COLORS, ENEMIES } from './config';
 import type { EnemyConfig, EnemyKind } from './config';
 import type { LoadedAssets } from './assets';
 import type { Effects } from './Effects';
 import {
-  clamp, damp, dampAngle, raySphere, resolveCircleCollisions,
+  clamp, damp, dampAngle, raySphere,
 } from './math';
 import type { Player } from './Player';
+import { ArenaCollision, enemyCollisionRadius } from './collision';
+import type { CollisionWorld } from './collision';
+import {
+  computeFlowField, flowNextCell, hasGridLineOfSight,
+} from './level/nav';
+import type { FlowField } from './level/nav';
+import { cellToWorldX, cellToWorldZ, worldToCellX, worldToCellY } from './level/types';
+import type { LevelPlan } from './level/types';
 
 export interface EnemySpawnOpts {
   hpMult: number;
@@ -285,7 +293,7 @@ export class Enemy {
   }
 
   // ------------------------------------------------------------ update
-  update(dt: number, player: Player, cb: EnemyManagerCallbacks, combatEnabled: boolean): void {
+  update(dt: number, player: Player, cb: EnemyManagerCallbacks, combatEnabled: boolean, collision: CollisionWorld, steer: SteerInfo): void {
     this.time += dt;
     if (!this.alive) return;
 
@@ -294,7 +302,9 @@ export class Enemy {
     const dist = Math.hypot(dx, dz) || 0.0001;
     const nx = dx / dist;
     const nz = dz / dist;
-    const targetYaw = Math.atan2(nx, nz);
+    const facingX = steer.los || dist < 4.6 ? nx : steer.sx;
+    const facingZ = steer.los || dist < 4.6 ? nz : steer.sz;
+    const targetYaw = Math.atan2(facingX, facingZ);
 
     if (this.state === 'spawning') {
       this.spawnTimer -= dt;
@@ -320,23 +330,23 @@ export class Enemy {
     this.pushX = damp(this.pushX, 0, 8, dt);
     this.pushZ = damp(this.pushZ, 0, 8, dt);
 
-    // attack timers
+    // AI
     if (this.kind === 'stalker') {
-      this.updateStalker(dt, player, nx, nz, dist, targetYaw, cb, combatEnabled);
+      this.updateStalker(dt, player, nx, nz, dist, targetYaw, cb, combatEnabled, steer);
     } else if (this.kind === 'warden') {
-      this.updateWarden(dt, player, nx, nz, dist, targetYaw, cb, combatEnabled);
+      this.updateWarden(dt, player, nx, nz, dist, targetYaw, cb, combatEnabled, steer);
     } else {
-      this.updateColossus(dt, player, nx, nz, dist, targetYaw, cb, combatEnabled);
+      this.updateColossus(dt, player, nx, nz, dist, targetYaw, cb, combatEnabled, steer);
     }
 
-    // integrate horizontal movement + collisions
+    // integrate horizontal movement + collisions (masonry, covers, arena obstacles)
     _hitPos.x = this.x + this.vx * dt;
     _hitPos.z = this.z + this.vz * dt;
     if (Math.abs(this.pushX) > 0.0001 || Math.abs(this.pushZ) > 0.0001) {
       _hitPos.x += this.pushX * dt * 4.0;
       _hitPos.z += this.pushZ * dt * 4.0;
     }
-    resolveCircleCollisions(_hitPos, this.radius * 0.82, ARENA.obstacles, ARENA.enemyRadius - this.radius * 0.35);
+    collision.resolveEnemy(_hitPos, enemyCollisionRadius(this.kind, this.radius));
     this.x = _hitPos.x;
     this.z = _hitPos.z;
 
@@ -372,7 +382,7 @@ export class Enemy {
   // ------------------------------------------------------------ stalker
   private updateStalker(
     dt: number, player: Player, nx: number, nz: number, dist: number, targetYaw: number,
-    cb: EnemyManagerCallbacks, combatEnabled: boolean,
+    cb: EnemyManagerCallbacks, combatEnabled: boolean, steer: SteerInfo,
   ): void {
     const cfg = this.cfg;
     const speed = cfg.speed * this.speedMult;
@@ -405,22 +415,25 @@ export class Enemy {
         this.vz *= 0.4;
       }
     } else {
-      if (combatEnabled && dist < 4.15 && this.lungeCooldown <= 0) {
+      if (combatEnabled && dist < 4.15 && steer.los && this.lungeCooldown <= 0) {
         this.lungeTimer = 0.32;
         this.lungeDirX = nx;
         this.lungeDirZ = nz;
         this.lungeHit = false;
         this.lungeCooldown = 1.9;
-      } else if (combatEnabled && dist < 1.55 && this.attackCooldown <= 0) {
+      } else if (combatEnabled && dist < 1.55 && steer.los && this.attackCooldown <= 0) {
         player.takeDamage(cfg.damage * this.damageMult, this.x, this.z);
         this.attackCooldown = 0.85;
         this.lungeCooldown = Math.max(this.lungeCooldown, 0.65);
       }
-      const weave = Math.sin(this.time * 1.9 + this.phase) * 0.22;
-      const tx = nx + -nz * weave;
-      const tz = nz + nx * weave;
+      // Follow the navigation steering direction (direct line in the Arena, flow field in generated levels).
+      const baseX = steer.sx;
+      const baseZ = steer.sz;
+      const weave = Math.sin(this.time * 1.9 + this.phase) * (steer.direct ? 0.22 : 0.08);
+      const tx = baseX + -baseZ * weave;
+      const tz = baseZ + baseX * weave;
       const tl = Math.hypot(tx, tz) || 1;
-      const slow = dist < 1.45 ? 0.25 : 1;
+      const slow = dist < 1.45 && steer.los ? 0.25 : 1;
       desiredVx = (tx / tl) * speed * slow;
       desiredVz = (tz / tl) * speed * slow;
       this.vx = damp(this.vx, desiredVx, 5.5, dt);
@@ -449,7 +462,7 @@ export class Enemy {
   // ------------------------------------------------------------ warden
   private updateWarden(
     dt: number, player: Player, nx: number, nz: number, dist: number, targetYaw: number,
-    cb: EnemyManagerCallbacks, combatEnabled: boolean,
+    cb: EnemyManagerCallbacks, combatEnabled: boolean, steer: SteerInfo,
   ): void {
     const cfg = this.cfg;
     const speed = cfg.speed * this.speedMult;
@@ -462,14 +475,24 @@ export class Enemy {
       this.strafeSwitch = 1.8 + Math.random() * 2.2;
     }
 
-    // radial positioning
-    let radial = 0;
-    if (dist > 14.2) radial = 1;
-    else if (dist < 9.0) radial = -1;
-    else if (dist < 10.2) radial = -0.35;
-
-    const tx = -nz * this.strafeDir * 0.72 + nx * radial;
-    const tz = nx * this.strafeDir * 0.72 + nz * radial;
+    // Positioning: navigate along the flow field when there is no line of sight or the player is far;
+    // once in the same room, orbit and keep a comfortable firing distance.
+    let tx = 0;
+    let tz = 0;
+    if (!steer.los || dist > 14.2) {
+      const sw = steer.los ? 0.18 : 0.1;
+      tx = steer.sx + -steer.sz * this.strafeDir * sw;
+      tz = steer.sz + steer.sx * this.strafeDir * sw;
+    } else if (dist < 9.0) {
+      tx = -nx * 0.82 + -nz * this.strafeDir * 0.58;
+      tz = -nz * 0.82 + nx * this.strafeDir * 0.58;
+    } else if (dist < 10.2) {
+      tx = -nx * 0.35 + -nz * this.strafeDir * 0.7;
+      tz = -nz * 0.35 + nx * this.strafeDir * 0.7;
+    } else {
+      tx = -nz * this.strafeDir * 0.72;
+      tz = nx * this.strafeDir * 0.72;
+    }
     const tl = Math.hypot(tx, tz) || 1;
     const moveScale = this.charging ? 0.28 : 1;
     const desiredVx = (tx / tl) * speed * moveScale;
@@ -477,9 +500,9 @@ export class Enemy {
     this.vx = damp(this.vx, desiredVx, 3.2, dt);
     this.vz = damp(this.vz, desiredVz, 3.2, dt);
 
-    // firing cycle
+    // firing cycle (only with a clear shot)
     this.fireCooldown -= dt;
-    if (combatEnabled && !this.charging && this.fireCooldown <= 0 && dist < 26) {
+    if (combatEnabled && !this.charging && this.fireCooldown <= 0 && dist < 28 && steer.los) {
       this.charging = true;
       this.chargeTimer = 0.72;
       this.fireCooldown = cfg.fireInterval * (0.86 + Math.random() * 0.3);
@@ -530,7 +553,7 @@ export class Enemy {
   // ------------------------------------------------------------ colossus
   private updateColossus(
     dt: number, player: Player, nx: number, nz: number, dist: number, targetYaw: number,
-    cb: EnemyManagerCallbacks, combatEnabled: boolean,
+    cb: EnemyManagerCallbacks, combatEnabled: boolean, steer: SteerInfo,
   ): void {
     const cfg = this.cfg;
     const speed = cfg.speed * this.speedMult;
@@ -543,7 +566,7 @@ export class Enemy {
     let walkAmp = 0;
 
     if (this.slamPhase === 'none') {
-      if (combatEnabled && dist < 3.95 && this.slamCooldown <= 0) {
+      if (combatEnabled && dist < 3.95 && steer.los && this.slamCooldown <= 0) {
         this.slamPhase = 'windup';
         this.slamTimer = 0.82;
         this.slamHitApplied = false;
@@ -551,9 +574,9 @@ export class Enemy {
         this.vz *= 0.2;
         cb.onColossusCharge(this.x, this.z);
       } else {
-        if (dist > 3.15) {
-          this.vx = damp(this.vx, nx * speed, 3.2, dt);
-          this.vz = damp(this.vz, nz * speed, 3.2, dt);
+        if (dist > 3.15 || !steer.los) {
+          this.vx = damp(this.vx, steer.sx * speed, 3.2, dt);
+          this.vz = damp(this.vz, steer.sz * speed, 3.2, dt);
         } else {
           this.vx = damp(this.vx, 0, 7, dt);
           this.vz = damp(this.vz, 0, 7, dt);
@@ -579,7 +602,7 @@ export class Enemy {
         cb.onColossusSlam(this.x, this.z, this.slamRadius);
         if (combatEnabled && !this.slamHitApplied) {
           this.slamHitApplied = true;
-          if (dist <= this.slamRadius + 0.35) {
+          if (dist <= this.slamRadius + 0.35 && steer.los) {
             const hit = player.takeDamage(cfg.damage * this.damageMult, this.x, this.z);
             if (hit) {
               const kx = dist > 0.01 ? nx : 0;
@@ -685,10 +708,90 @@ export class Enemy {
   }
 }
 
+export interface SteerInfo {
+  /** Steering target position (next nav cell centre or the player). */
+  tx: number;
+  tz: number;
+  /** Unit steering direction toward the target. */
+  sx: number;
+  sz: number;
+  /** True when the target is the player directly. */
+  direct: boolean;
+  /** Grid line of sight to the player (true in the Arena). */
+  los: boolean;
+}
+
 export class EnemyManager {
   readonly enemies: Enemy[] = [];
   readonly glowTexture: THREE.Texture;
   time = 0;
+  collision: CollisionWorld = new ArenaCollision();
+  private levelPlan: LevelPlan | null = null;
+  private flow: FlowField | null = null;
+  private flowTimer = 0;
+  private flowCell = -1;
+
+  /** Switches AI navigation between the free Arena and a generated level with wall/cover flow fields. */
+  setWorld(levelPlan: LevelPlan | null, collision: CollisionWorld): void {
+    this.collision = collision;
+    this.levelPlan = levelPlan;
+    this.flow = null;
+    this.flowTimer = 0;
+    this.flowCell = -1;
+  }
+
+  private updateFlow(player: Player, dt: number): void {
+    const plan = this.levelPlan;
+    if (!plan) return;
+    this.flowTimer -= dt;
+    const pcx = worldToCellX(plan, player.x);
+    const pcy = worldToCellY(plan, player.z);
+    const pc = pcy * plan.width + pcx;
+    if (!this.flow || this.flowTimer <= 0 || pc !== this.flowCell) {
+      this.flow = computeFlowField(plan, pcx, pcy);
+      this.flowCell = pc;
+      this.flowTimer = 0.14;
+    }
+  }
+
+  private steerFor(e: Enemy, player: Player): SteerInfo {
+    const plan = this.levelPlan;
+    if (!plan) {
+      const dx = player.x - e.x; const dz = player.z - e.z;
+      const d = Math.hypot(dx, dz) || 1;
+      return { tx: player.x, tz: player.z, sx: dx / d, sz: dz / d, direct: true, los: true };
+    }
+    const los = hasGridLineOfSight(plan, e.x, e.z, player.x, player.z);
+    const ex = worldToCellX(plan, e.x);
+    const ey = worldToCellY(plan, e.z);
+    const px = worldToCellX(plan, player.x);
+    const py = worldToCellY(plan, player.z);
+    let tx = player.x; let tz = player.z; let direct = ex === px && ey === py;
+    if (!direct && this.flow) {
+      const next = flowNextCell(plan, this.flow, ex, ey);
+      if (next) {
+        const adx = Math.abs(next.x - px); const ady = Math.abs(next.y - py);
+        if ((next.x === px && next.y === py) || (adx + ady <= 1 && next.dist === 0)) {
+          direct = true;
+        } else {
+          tx = cellToWorldX(plan, next.x);
+          tz = cellToWorldZ(plan, next.y);
+        }
+      } else {
+        direct = true;
+      }
+    } else {
+      direct = true;
+    }
+    const dx = tx - e.x; const dz = tz - e.z;
+    const d = Math.hypot(dx, dz);
+    if (direct || d < 0.35) {
+      const pdx = player.x - e.x; const pdz = player.z - e.z;
+      const pd = Math.hypot(pdx, pdz) || 1;
+      return { tx: player.x, tz: player.z, sx: pdx / pd, sz: pdz / pd, direct: true, los };
+    }
+    return { tx, tz, sx: dx / d, sz: dz / d, direct: false, los };
+  }
 
   constructor(
     private readonly scene: THREE.Scene,
@@ -712,10 +815,11 @@ export class EnemyManager {
 
   update(dt: number, combatEnabled: boolean): void {
     this.time += dt;
+    if (this.levelPlan) this.updateFlow(this.player, dt);
     const list = this.enemies;
     for (let i = 0; i < list.length; i++) {
       const e = list[i];
-      if (e.alive) e.update(dt, this.player, this.cb, combatEnabled);
+      if (e.alive) e.update(dt, this.player, this.cb, combatEnabled, this.collision, this.steerFor(e, this.player));
     }
     this.separate();
     this.flushDead();
@@ -745,8 +849,8 @@ export class EnemyManager {
           a.z -= uz * push * aw;
           b.x += ux * push * bw;
           b.z += uz * push * bw;
-          resolveCircleCollisions(a, a.radius * 0.82, ARENA.obstacles, ARENA.enemyRadius - a.radius * 0.35);
-          resolveCircleCollisions(b, b.radius * 0.82, ARENA.obstacles, ARENA.enemyRadius - b.radius * 0.35);
+          this.collision.resolveEnemy(a, enemyCollisionRadius(a.kind, a.radius));
+          this.collision.resolveEnemy(b, enemyCollisionRadius(b.kind, b.radius));
         }
       }
     }
