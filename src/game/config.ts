@@ -1,0 +1,270 @@
+export type EnemyKind = 'stalker' | 'warden' | 'colossus';
+export type WeaponId = 'pulse' | 'scatter';
+export type QualityMode = 'auto' | 'high' | 'medium' | 'low';
+
+export interface Settings {
+  quality: QualityMode;
+  muted: boolean;
+  sensitivity: number;
+}
+
+export interface WeaponConfig {
+  id: WeaponId;
+  name: string;
+  short: string;
+  modelKey: string;
+  automatic: boolean;
+  fireInterval: number;
+  damage: number;
+  pellets: number;
+  spreadHip: number;
+  spreadAim: number;
+  spreadBloom: number;
+  maxBloom: number;
+  critMult: number;
+  magazine: number;
+  reloadTime: number;
+  rechargeInterval: number;
+  falloffStart: number;
+  falloffEnd: number;
+  falloffMin: number;
+  range: number;
+  recoilPitch: number;
+  recoilYaw: number;
+  kickBack: number;
+  kickRot: number;
+  tracerColor: string;
+  audioName: 'pulse' | 'scatter';
+}
+
+export interface EnemyConfig {
+  kind: EnemyKind;
+  modelKey: string;
+  displayName: string;
+  hp: number;
+  speed: number;
+  radius: number;
+  bodyY: number;
+  bodyRadius: number;
+  coreY: number;
+  coreZ: number;
+  coreRadius: number;
+  damage: number;
+  score: number;
+  healthDrop: number;
+  fireInterval: number;
+}
+
+export const COLORS = {
+  cyan: 0x6fe9ff,
+  cyanCss: '#6fe9ff',
+  ember: 0xff7a2b,
+  emberCss: '#ff8a3c',
+  hot: 0xffd48a,
+  hotCss: '#ffd48a',
+  heal: 0x62ffc6,
+  healCss: '#62ffc6',
+  danger: 0xff4263,
+  dangerCss: '#ff4263',
+  portal: 0xff6b2e,
+  portalViolet: 0x9b4dff,
+} as const;
+
+export const ARENA = {
+  radius: 20.95,
+  playRadius: 19.15,
+  enemyRadius: 20.15,
+  gateRadius: 22.25,
+  eyeHeight: 1.68,
+  gravity: 23.0,
+  gateAnglesBlender: [0, Math.PI / 2, Math.PI, 3 * Math.PI / 2],
+  // colliders are Three.js x/z positions
+  obstacles: [
+    { x: 9.192, z: -9.192, r: 1.78, h: 4.8, type: 'obelisk' },
+    { x: -9.192, z: -9.192, r: 1.78, h: 4.8, type: 'obelisk' },
+    { x: -9.192, z: 9.192, r: 1.78, h: 4.8, type: 'obelisk' },
+    { x: 9.192, z: 9.192, r: 1.78, h: 4.8, type: 'obelisk' },
+    { x: 16.6, z: 0, r: 1.02, h: 1.7, type: 'brazier' },
+    { x: 0, z: -16.6, r: 1.02, h: 1.7, type: 'brazier' },
+    { x: -16.6, z: 0, r: 1.02, h: 1.7, type: 'brazier' },
+    { x: 0, z: 16.6, r: 1.02, h: 1.7, type: 'brazier' },
+  ] as ArenaCollider[],
+  // Three.js x/z positions of the 4 spawn gates
+  gates: [
+    { x: 20.15, z: 0, angle: 0 },
+    { x: 0, z: -20.15, angle: Math.PI / 2 },
+    { x: -20.15, z: 0, angle: Math.PI },
+    { x: 0, z: 20.15, angle: -Math.PI / 2 },
+  ],
+};
+
+export interface ArenaCollider {
+  x: number;
+  z: number;
+  r: number;
+  h: number;
+  type: 'obelisk' | 'brazier';
+}
+
+export const PLAYER = {
+  maxHealth: 100,
+  radius: 0.44,
+  speed: 7.3,
+  aimSpeed: 4.7,
+  accel: 58,
+  airAccel: 16,
+  friction: 11,
+  jumpSpeed: 6.9,
+  dashSpeed: 25,
+  dashTime: 0.16,
+  dashCooldown: 1.5,
+  dashInvuln: 0.26,
+  hitInvuln: 0.35,
+  baseFov: 74,
+  aimFov: 57,
+  dashFovKick: 9,
+  startYaw: 0,
+};
+
+export const WEAPONS: Record<WeaponId, WeaponConfig> = {
+  pulse: {
+    id: 'pulse',
+    name: 'VX-9 PULSE',
+    short: 'PULSE',
+    modelKey: 'weapon_pulse',
+    automatic: true,
+    fireInterval: 0.086,
+    damage: 16,
+    pellets: 1,
+    spreadHip: 0.0018,
+    spreadAim: 0.0004,
+    spreadBloom: 0.0021,
+    maxBloom: 0.013,
+    critMult: 2.0,
+    magazine: 32,
+    reloadTime: 1.05,
+    rechargeInterval: 0,
+    falloffStart: 45,
+    falloffEnd: 80,
+    falloffMin: 0.7,
+    range: 95,
+    recoilPitch: 0.0068,
+    recoilYaw: 0.004,
+    kickBack: 0.05,
+    kickRot: 0.032,
+    tracerColor: '#79efff',
+    audioName: 'pulse',
+  },
+  scatter: {
+    id: 'scatter',
+    name: 'BR-6 BREACHER',
+    short: 'BREACHER',
+    modelKey: 'weapon_scatter',
+    automatic: true,
+    fireInterval: 0.54,
+    damage: 15,
+    pellets: 7,
+    spreadHip: 0.064,
+    spreadAim: 0.045,
+    spreadBloom: 0.012,
+    maxBloom: 0.028,
+    critMult: 1.7,
+    magazine: 6,
+    reloadTime: 0,
+    rechargeInterval: 2.85,
+    falloffStart: 9,
+    falloffEnd: 30,
+    falloffMin: 0.42,
+    range: 48,
+    recoilPitch: 0.052,
+    recoilYaw: 0.016,
+    kickBack: 0.15,
+    kickRot: 0.1,
+    tracerColor: '#ffb55c',
+    audioName: 'scatter',
+  },
+};
+
+export const ENEMIES: Record<EnemyKind, EnemyConfig> = {
+  stalker: {
+    kind: 'stalker',
+    modelKey: 'enemy_stalker',
+    displayName: 'SEGUGIO',
+    hp: 46,
+    speed: 5.55,
+    radius: 0.68,
+    bodyY: 0.98,
+    bodyRadius: 0.88,
+    coreY: 1.24,
+    coreZ: 1.08,
+    coreRadius: 0.34,
+    damage: 11,
+    score: 100,
+    healthDrop: 0.1,
+    fireInterval: 0,
+  },
+  warden: {
+    kind: 'warden',
+    modelKey: 'enemy_warden',
+    displayName: 'CUSTODE',
+    hp: 92,
+    speed: 4.15,
+    radius: 0.78,
+    bodyY: 2.32,
+    bodyRadius: 0.98,
+    coreY: 2.58,
+    coreZ: 0.86,
+    coreRadius: 0.4,
+    damage: 12,
+    score: 220,
+    healthDrop: 0.2,
+    fireInterval: 2.25,
+  },
+  colossus: {
+    kind: 'colossus',
+    modelKey: 'enemy_colossus',
+    displayName: 'COLOSSO',
+    hp: 560,
+    speed: 2.35,
+    radius: 1.22,
+    bodyY: 2.02,
+    bodyRadius: 1.46,
+    coreY: 2.34,
+    coreZ: 0.98,
+    coreRadius: 0.54,
+    damage: 27,
+    score: 900,
+    healthDrop: 1,
+    fireInterval: 0,
+  },
+};
+
+export const WAVE = {
+  intermissionFirst: 2.4,
+  intermissionNext: 3.4,
+  comboWindow: 3.4,
+  pickupRadius: 1.35,
+  pickupMagnet: 4.8,
+  pickupLifetime: 16,
+  clearHeal: 12,
+  maxPixelRatioDesktop: 1.75,
+  maxPixelRatioMobile: 1.4,
+};
+
+export const STORAGE_KEYS = {
+  settings: 'cinderfall.settings.v1',
+  records: 'cinderfall.records.v1',
+};
+
+export const DEFAULT_SETTINGS: Settings = {
+  quality: 'auto',
+  muted: false,
+  sensitivity: 1,
+};
+
+export interface Records {
+  highScore: number;
+  bestWave: number;
+  totalKills: number;
+  runs: number;
+}

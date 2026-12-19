@@ -1,0 +1,1403 @@
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { ARENA, ENEMIES, PLAYER, WAVE } from './config';
+import type { EnemyKind, Records, Settings, WeaponConfig } from './config';
+import { loadAssets } from './assets';
+import type { LoadedAssets } from './assets';
+import {
+  comboMultiplier, getWavePlan, killScore, waveClearBonus,
+} from './balance';
+import type { WavePlan } from './balance';
+import {
+  clamp, formatScore, rayVerticalCylinder,
+} from './math';
+import { loadRecords, loadSettings, nextQuality, saveRecords, saveSettings } from './storage';
+import { UI } from './UI';
+import { AudioEngine } from './AudioEngine';
+import { Effects } from './Effects';
+import { Input } from './Input';
+import { World } from './World';
+import type { QualitySettings } from './World';
+import { Player } from './Player';
+import { Weapons } from './Weapons';
+import { EnemyManager } from './Enemies';
+import type { Enemy } from './Enemies';
+import { ProjectileSystem } from './Projectiles';
+import { PickupSystem } from './Pickups';
+
+type Mode = 'loading' | 'menu' | 'playing' | 'paused' | 'dying' | 'gameover';
+type WaveState = 'combat' | 'cleared';
+
+const FinishShader = {
+  name: 'FinishShader',
+  uniforms: {
+    tDiffuse: { value: null as THREE.Texture | null },
+    uTime: { value: 0 },
+    uExposure: { value: 1.04 },
+    uAberration: { value: 0.0008 },
+    uVignette: { value: 0.46 },
+    uGrain: { value: 0.028 },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    precision highp float;
+    uniform sampler2D tDiffuse;
+    uniform float uTime;
+    uniform float uExposure;
+    uniform float uAberration;
+    uniform float uVignette;
+    uniform float uGrain;
+    varying vec2 vUv;
+    float hash(vec2 p) {
+      return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+    }
+    vec3 RRTAndODTFit(vec3 v) {
+      vec3 a = v * (v + 0.0245786) - 0.000090537;
+      vec3 b = v * (0.983729 * v + 0.4329510) + 0.238081;
+      return a / b;
+    }
+    vec3 acesFilmic(vec3 color) {
+      const mat3 inputMat = mat3(
+        vec3(0.59719, 0.07600, 0.02840),
+        vec3(0.35458, 0.90834, 0.13383),
+        vec3(0.04823, 0.01566, 0.83777)
+      );
+      const mat3 outputMat = mat3(
+        vec3( 1.60475, -0.10208, -0.00327),
+        vec3(-0.53108,  1.10813, -0.07276),
+        vec3(-0.07367, -0.00605,  1.07602)
+      );
+      color *= uExposure / 0.6;
+      color = inputMat * color;
+      color = RRTAndODTFit(color);
+      color = outputMat * color;
+      return clamp(color, 0.0, 1.0);
+    }
+    vec3 linearToSRGB(vec3 c) {
+      return mix(c * 12.92, 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
+    }
+    void main() {
+      vec2 uv = vUv;
+      vec2 c = uv - 0.5;
+      float r2 = dot(c, c);
+      vec2 off = c * (uAberration + r2 * 0.0045);
+      vec3 hdr = vec3(
+        texture2D(tDiffuse, uv + off).r,
+        texture2D(tDiffuse, uv).g,
+        texture2D(tDiffuse, uv - off).b
+      );
+      // gentle highlight desaturation before ACES keeps neon accents from clipping to white
+      float luma = dot(hdr, vec3(0.2126, 0.7152, 0.0722));
+      hdr = mix(hdr, vec3(luma) * vec3(1.03, 0.98, 0.95), smoothstep(1.3, 5.0, luma) * 0.22);
+      vec3 col = linearToSRGB(acesFilmic(hdr));
+      // cinematic grade: cool shadows, warm highlights, soft contrast
+      float lum = dot(col, vec3(0.299, 0.587, 0.114));
+      col += vec3(-0.012, 0.004, 0.022) * (1.0 - smoothstep(0.0, 0.48, lum));
+      col += vec3(0.012, 0.006, -0.01) * smoothstep(0.55, 1.0, lum);
+      col = mix(vec3(0.012, 0.018, 0.035), vec3(1.0, 0.985, 0.955), col);
+      float d = length(c * vec2(1.06, 1.0));
+      float vig = smoothstep(0.36, 0.86, d);
+      col *= 1.0 - vig * uVignette;
+      float grain = (hash(uv * vec2(1920.0, 1080.0) + fract(uTime) * 91.7) - 0.5) * uGrain;
+      col += grain;
+      gl_FragColor = vec4(max(col, 0.0), 1.0);
+    }
+  `,
+};
+
+// Compact luma-aware edge antialiasing pass. It replaces stock FXAA with a warning-free, branch-light shader
+// that behaves consistently across ANGLE/D3D11, Metal and mobile GLES drivers.
+const CinderAAShader = {
+  name: 'CinderAAShader',
+  uniforms: {
+    tDiffuse: { value: null as THREE.Texture | null },
+    resolution: { value: new THREE.Vector2(1, 1) },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    precision highp float;
+    uniform sampler2D tDiffuse;
+    uniform vec2 resolution;
+    varying vec2 vUv;
+    float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+    void main() {
+      // 'resolution' carries one texel in UV units (1 / renderWidth, 1 / renderHeight).
+      vec2 px = resolution;
+      vec3 cM = texture2D(tDiffuse, vUv).rgb;
+      float lM = luma(cM);
+      vec3 cN = texture2D(tDiffuse, vUv + vec2(0.0, px.y)).rgb;
+      vec3 cS = texture2D(tDiffuse, vUv - vec2(0.0, px.y)).rgb;
+      vec3 cE = texture2D(tDiffuse, vUv + vec2(px.x, 0.0)).rgb;
+      vec3 cW = texture2D(tDiffuse, vUv - vec2(px.x, 0.0)).rgb;
+      float lN = luma(cN);
+      float lS = luma(cS);
+      float lE = luma(cE);
+      float lW = luma(cW);
+      float lMin = min(lM, min(min(lN, lS), min(lE, lW)));
+      float lMax = max(lM, max(max(lN, lS), max(lE, lW)));
+      float range = lMax - lMin;
+      float threshold = max(lMax * 0.14, 0.035);
+      if (range < threshold) {
+        gl_FragColor = vec4(cM, 1.0);
+      } else {
+        vec3 cNW = texture2D(tDiffuse, vUv + vec2(-px.x, px.y)).rgb;
+        vec3 cNE = texture2D(tDiffuse, vUv + vec2(px.x, px.y)).rgb;
+        vec3 cSW = texture2D(tDiffuse, vUv + vec2(-px.x, -px.y)).rgb;
+        vec3 cSE = texture2D(tDiffuse, vUv + vec2(px.x, -px.y)).rgb;
+        float inv = 1.0 / (range + 0.0001);
+        float wN = 1.0 - smoothstep(0.0, 1.0, abs(lN - lM) * inv);
+        float wS = 1.0 - smoothstep(0.0, 1.0, abs(lS - lM) * inv);
+        float wE = 1.0 - smoothstep(0.0, 1.0, abs(lE - lM) * inv);
+        float wW = 1.0 - smoothstep(0.0, 1.0, abs(lW - lM) * inv);
+        float wNW = (1.0 - smoothstep(0.0, 1.0, abs(luma(cNW) - lM) * inv)) * 0.65;
+        float wNE = (1.0 - smoothstep(0.0, 1.0, abs(luma(cNE) - lM) * inv)) * 0.65;
+        float wSW = (1.0 - smoothstep(0.0, 1.0, abs(luma(cSW) - lM) * inv)) * 0.65;
+        float wSE = (1.0 - smoothstep(0.0, 1.0, abs(luma(cSE) - lM) * inv)) * 0.65;
+        float wSum = wN + wS + wE + wW + wNW + wNE + wSW + wSE + 0.0001;
+        vec3 blurred = (cN * wN + cS * wS + cE * wE + cW * wW + cNW * wNW + cNE * wNE + cSW * wSW + cSE * wSE) / wSum;
+        float edge = smoothstep(threshold, threshold * 3.5, range);
+        float blend = edge * clamp(1.0 - abs(luma(blurred) - lM) * inv * 0.6, 0.15, 0.85);
+        gl_FragColor = vec4(mix(cM, blurred, blend * 0.72), 1.0);
+      }
+    }
+  `,
+};
+
+interface Preset {
+  maxDpr: number;
+  mobileDpr: number;
+  shadowMap: number;
+  mobileShadow: number;
+  bloom: boolean;
+  bloomStrength: number;
+  bloomRadius: number;
+  bloomThreshold: number;
+}
+
+const PRESETS: Record<'high' | 'medium' | 'low', Preset> = {
+  high: { maxDpr: 1.75, mobileDpr: 1.45, shadowMap: 2048, mobileShadow: 1024, bloom: true, bloomStrength: 0.28, bloomRadius: 0.4, bloomThreshold: 0.97 },
+  medium: { maxDpr: 0.95, mobileDpr: 1.12, shadowMap: 1024, mobileShadow: 1024, bloom: true, bloomStrength: 0.24, bloomRadius: 0.4, bloomThreshold: 0.97 },
+  low: { maxDpr: 0.85, mobileDpr: 0.9, shadowMap: 512, mobileShadow: 512, bloom: false, bloomStrength: 0.24, bloomRadius: 0.4, bloomThreshold: 0.95 },
+};
+
+const AUTO_SCALE = [1, 0.84, 0.72, 0.63, 0.63];
+
+export function detectTouch(): boolean {
+  const params = new URLSearchParams(window.location.search);
+  const tp = params.get('touch');
+  if (tp === '1') return true;
+  if (tp === '0') return false;
+  const mm = typeof window.matchMedia === 'function' ? window.matchMedia.bind(window) : null;
+  const coarse = mm ? mm('(pointer: coarse)').matches : false;
+  const fine = mm ? mm('(pointer: fine)').matches : false;
+  return coarse || ('ontouchstart' in window && navigator.maxTouchPoints > 0 && !fine);
+}
+
+const _origin = new THREE.Vector3();
+const _dir = new THREE.Vector3();
+const _muzzle = new THREE.Vector3();
+const _center = new THREE.Vector3();
+const _enemyCenter = new THREE.Vector3();
+const _hitPoint = new THREE.Vector3();
+const _normal = new THREE.Vector3();
+const _tracerEnd = new THREE.Vector3();
+
+export type GpuTier = 'low' | 'mid' | 'high';
+
+function detectGpuTier(renderer: THREE.WebGLRenderer): { tier: GpuTier; name: string } {
+  try {
+    const gl = renderer.getContext();
+    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+    const name = String(dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
+    if (/swiftshader|llvmpipe|software|basic render|softpipe/i.test(name)) return { tier: 'low', name };
+    if (/intel|uhd|hd graphics|iris|mali|adreno|powervr|apple gpu|videocore|xe graphics/i.test(name)) return { tier: 'mid', name };
+    return { tier: 'high', name };
+  } catch {
+    return { tier: 'mid', name: 'unknown' };
+  }
+}
+
+export class Game {
+  readonly settings: Settings;
+  readonly records: Records;
+  readonly isTouch: boolean;
+  readonly compact: boolean;
+  readonly gpuTier: GpuTier;
+  readonly gpuName: string;
+  mode: Mode = 'loading';
+
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly world: World;
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly composer: EffectComposer;
+  private readonly bloomPass: UnrealBloomPass;
+  private readonly finishPass: ShaderPass;
+  private readonly fxaaPass: ShaderPass;
+  private readonly bloomScale: number;
+  private readonly lowPower: boolean;
+  private readonly effects: Effects;
+  private readonly audio = new AudioEngine();
+  private readonly input: Input;
+  private readonly player: Player;
+  private readonly weapons: Weapons;
+  private readonly projectiles: ProjectileSystem;
+  private readonly enemies: EnemyManager;
+  private readonly pickups: PickupSystem;
+
+  // wave / run state
+  private waveNumber = 1;
+  private wavePlan: WavePlan = getWavePlan(1, false);
+  private spawnQueue = this.wavePlan.queue;
+  private spawnIndex = 0;
+  private spawnTimer = 1;
+  private waveState: WaveState = 'combat';
+  private clearTimer = 0;
+  private lastGate = -1;
+  private score = 0;
+  private kills = 0;
+  private critHits = 0;
+  private comboKills = 0;
+  private comboTimer = 0;
+  private maxCombo = 1;
+  private deathTimer = 0;
+  private heartbeatTimer = 0;
+
+  // loop / quality
+  private lastNow = 0;
+  private menuTime = 0;
+  private realTime = 0;
+  private presetName: 'high' | 'medium' | 'low' = 'high';
+  private preset: Preset = PRESETS.high;
+  private bloomEnabled = true;
+  private adaptiveStep = 0;
+  private fpsAvg = 60;
+  private fpsWindow = 0;
+  private fpsFrames = 0;
+  private slowTime = 0;
+  private showFps = false;
+  private resizeRaf = 0;
+
+  private frameId = 0;
+
+  private constructor(
+    renderer: THREE.WebGLRenderer,
+    canvas: HTMLCanvasElement,
+    assets: LoadedAssets,
+    private readonly ui: UI,
+    isTouch: boolean,
+    settings: Settings,
+    records: Records,
+  ) {
+    this.renderer = renderer;
+    this.settings = settings;
+    this.records = records;
+    this.isTouch = isTouch;
+    this.compact = isTouch;
+    const gpu = detectGpuTier(renderer);
+    this.gpuTier = gpu.tier;
+    this.gpuName = gpu.name;
+    const params = new URLSearchParams(window.location.search);
+    this.showFps = params.get('debug') === '1';
+
+    this.presetName = this.resolvePresetName();
+    this.preset = PRESETS[this.presetName];
+    const lowPower = isTouch || gpu.tier !== 'high' || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+    this.lowPower = lowPower;
+    this.bloomEnabled = this.preset.bloom;
+    this.adaptiveStep = this.initialAdaptiveStep();
+
+    const quality: QualitySettings = {
+      mode: settings.quality,
+      shadowMap: lowPower ? this.preset.mobileShadow : this.preset.shadowMap,
+      shadows: true,
+      bloom: this.bloomEnabled,
+      lowPower,
+      brazierLights: this.isTouch ? 2 : 4,
+    };
+    this.world = new World(renderer, assets, quality);
+    this.camera = new THREE.PerspectiveCamera(PLAYER.baseFov, window.innerWidth / Math.max(1, window.innerHeight), 0.045, 560);
+    this.camera.rotation.order = 'YXZ';
+    this.world.scene.add(this.camera);
+
+    this.effects = new Effects(this.world.scene, assets.textures, lowPower);
+
+    this.player = new Player(this.camera, {
+      onDamage: (amount, sx, sz, died) => this.onPlayerDamaged(amount, sx, sz, died),
+      onDash: () => this.onPlayerDash(),
+      onJump: () => this.audio.jump(),
+      onLand: (strength) => { this.audio.land(strength); this.player.addShake(0.12 + strength * 0.16); },
+      onFootstep: () => this.audio.footstep(),
+      onHeal: () => { this.audio.heal(); },
+    });
+
+    this.input = new Input(canvas, isTouch, {
+      onPauseRequest: () => this.pause(),
+      onDashPressed: () => {
+        if (this.mode !== 'playing') return;
+        const mv = this.input.getMove();
+        this.player.tryDash(mv.x, mv.z);
+      },
+      onJumpPressed: () => { if (this.mode === 'playing') this.player.jump(); },
+      onReloadPressed: () => { if (this.mode === 'playing') this.weapons.startReload(); },
+      onWeaponSwitch: (target) => { if (this.mode === 'playing') this.weapons.switchTo(target); },
+      onLockLost: () => { if (this.mode === 'playing') this.pause(); },
+    });
+    this.input.setSensitivity(settings.sensitivity);
+
+    this.weapons = new Weapons(this.camera, assets, {
+      onFireShot: (cfg, dirs, muzzle) => this.onFireShot(cfg, dirs, muzzle),
+      onWeaponChanged: () => { /* HUD polls weapon state each frame */ },
+      onReloadStart: () => this.audio.reload(),
+      onEmptyClick: () => this.audio.empty(),
+      onSwitchSound: () => this.audio.switchWeapon(),
+      onShellRecharged: () => { this.audio.switchWeapon(); },
+    });
+
+    this.projectiles = new ProjectileSystem(this.world.scene, assets.textures.glow, this.effects, lowPower ? 12 : 18);
+    this.enemies = new EnemyManager(
+      this.world.scene, assets, this.effects, assets.textures.glow, this.player,
+      {
+        onSpawn: (kind, x, z, boss) => this.onEnemySpawn(kind, x, z, boss),
+        onWardenCharge: (x, z) => this.audio.wardenCharge(x, z),
+        onWardenShoot: (origin, target, speed, damage, x, z) => {
+          this.projectiles.fire(origin, target, speed, damage);
+          this.audio.enemyShoot(x, z);
+          _dir.copy(target).sub(origin).normalize();
+          this.effects.muzzleFlash(origin, _dir, 0xff7a2a, 0.9, 'ember');
+        },
+        onColossusCharge: (x, z) => this.audio.slamCharge(x, z),
+        onColossusSlam: (x, z, radius) => this.onColossusSlam(x, z, radius),
+      },
+    );
+    this.pickups = new PickupSystem(this.world.scene, assets.textures.glow, 10);
+
+    // Post-processing chain
+    const w = Math.max(2, window.innerWidth);
+    const h = Math.max(2, window.innerHeight);
+    const pr = this.effectiveDpr();
+    const rt = new THREE.WebGLRenderTarget(Math.round(w * pr), Math.round(h * pr), {
+      type: THREE.HalfFloatType,
+      samples: 0,
+      depthBuffer: true,
+    });
+    this.composer = new EffectComposer(renderer, rt);
+    this.composer.setPixelRatio(pr);
+    this.composer.setSize(w, h);
+    this.composer.addPass(new RenderPass(this.world.scene, this.camera));
+    this.bloomScale = lowPower ? 0.42 : 0.5;
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(Math.round(w * pr * this.bloomScale), Math.round(h * pr * this.bloomScale)),
+      this.preset.bloomStrength, this.preset.bloomRadius, this.preset.bloomThreshold,
+    );
+    this.bloomPass.enabled = this.bloomEnabled;
+    this.composer.addPass(this.bloomPass);
+    this.finishPass = new ShaderPass(FinishShader);
+    this.finishPass.uniforms.uGrain.value = lowPower ? 0.016 : 0.028;
+    this.finishPass.uniforms.uExposure.value = 1.04;
+    this.composer.addPass(this.finishPass);
+    this.fxaaPass = new ShaderPass(CinderAAShader);
+    this.fxaaPass.material.uniforms['resolution'].value.set(1 / (w * pr), 1 / (h * pr));
+    this.composer.addPass(this.fxaaPass);
+
+    // events
+    window.addEventListener('resize', () => {
+      if (this.resizeRaf) return;
+      this.resizeRaf = requestAnimationFrame(() => {
+        this.resizeRaf = 0;
+        this.handleResize();
+      });
+    });
+    window.addEventListener('orientationchange', () => window.setTimeout(() => this.handleResize(), 150));
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && this.mode === 'playing') this.pause();
+    });
+    window.addEventListener('keydown', (e) => this.onGlobalKeyDown(e));
+
+    // audio unlock on first interaction so the menu has a pulse even before pressing Play
+    const unlockOnce = () => {
+      this.audio.unlock();
+      if (this.mode === 'menu') this.audio.setCombat(0);
+    };
+    window.addEventListener('pointerdown', unlockOnce, { once: true, passive: true });
+    window.addEventListener('keydown', unlockOnce, { once: true });
+    this.audio.setMuted(settings.muted);
+    // Tactile UI click for menu / HUD buttons (touch gameplay buttons and buttons with bespoke audio are skipped).
+    document.addEventListener('click', (e) => {
+      const target = e.target as Element | null;
+      const btn = target?.closest('button');
+      if (!btn || btn.closest('#touch-controls')) return;
+      const skip = new Set(['btn-play', 'btn-retry', 'btn-restart-pause', 'btn-quality', 'btn-quality-pause', 'btn-audio', 'btn-audio-pause', 'btn-hud-audio', 'btn-fullscreen']);
+      if (skip.has(btn.id)) return;
+      this.audio.unlock();
+      this.audio.uiClick();
+    });
+
+    this.applySizing();
+    this.updateMenuCamera(0);
+    this.lastNow = performance.now();
+    requestAnimationFrame(this.loop);
+  }
+
+  static async create(ui: UI, isTouch: boolean, onProgress: (p: number, label?: string) => void): Promise<Game> {
+    const settings = loadSettings();
+    const records = loadRecords();
+    const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
+    const renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: false,
+      alpha: false,
+      stencil: false,
+      powerPreference: 'high-performance',
+    });
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.04;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
+    renderer.setClearColor(0x04070d, 1);
+    const assets = await loadAssets(renderer, onProgress);
+    return new Game(renderer, canvas, assets, ui, isTouch, settings, records);
+  }
+
+  // ============================================================ quality / sizing
+  private resolvePresetName(): 'high' | 'medium' | 'low' {
+    if (this.settings.quality === 'auto') {
+      if (this.gpuTier === 'low') return 'low';
+      if (this.isTouch || this.gpuTier === 'mid') return 'medium';
+      return 'high';
+    }
+    return this.settings.quality;
+  }
+
+  private initialAdaptiveStep(): number {
+    if (this.settings.quality !== 'auto') return 0;
+    if (this.gpuTier === 'low') return 2;
+    return this.isTouch || this.gpuTier === 'mid' ? 1 : 0;
+  }
+
+  private effectiveDpr(): number {
+    const base = Math.min(window.devicePixelRatio || 1, this.preset.maxDpr);
+    const mobileCap = this.isTouch ? this.preset.mobileDpr : this.preset.maxDpr;
+    const dprCap = Math.min(base, mobileCap);
+    const scale = this.settings.quality === 'auto' ? AUTO_SCALE[this.adaptiveStep] ?? 1 : 1;
+    return Math.max(0.6, dprCap * scale);
+  }
+
+  private effectiveShadow(): number {
+    if (this.presetName === 'low') return 512;
+    if (this.presetName === 'medium' || this.lowPower) return 1024;
+    return 2048;
+  }
+
+  private get shadowInterval(): number {
+    return this.presetName === 'high' ? 1 : 2;
+  }
+
+  private applySizing(): void {
+    const w = Math.max(2, window.innerWidth);
+    const h = Math.max(2, window.innerHeight);
+    const pr = this.effectiveDpr();
+    this.renderer.setPixelRatio(pr);
+    this.renderer.setSize(w, h, false);
+    this.composer.setPixelRatio(pr);
+    this.composer.setSize(w, h);
+    this.bloomPass.setSize(
+      Math.max(2, Math.round(w * pr * this.bloomScale)),
+      Math.max(2, Math.round(h * pr * this.bloomScale)),
+    );
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.fxaaPass.material.uniforms['resolution'].value.set(1 / (w * pr), 1 / (h * pr));
+    this.effects.resize(h * pr, PLAYER.baseFov);
+  }
+
+  private handleResize(): void {
+    this.applySizing();
+    if (this.mode === 'menu') this.updateMenuCamera(0);
+    if (this.isTouch && window.innerHeight > window.innerWidth && this.mode === 'playing') {
+      this.pause();
+    }
+  }
+
+  private applyQualitySettings(resetAdaptive: boolean): void {
+    if (resetAdaptive) this.adaptiveStep = this.initialAdaptiveStep();
+    this.presetName = this.resolvePresetName();
+    this.preset = PRESETS[this.presetName];
+    this.bloomEnabled = this.preset.bloom && !(this.settings.quality === 'auto' && this.adaptiveStep >= 4);
+    this.applySizing();
+    this.world.applyQuality({
+      mode: this.settings.quality,
+      shadowMap: this.effectiveShadow(),
+      shadows: true,
+      bloom: this.bloomEnabled,
+      lowPower: this.lowPower,
+      brazierLights: this.isTouch ? 2 : 4,
+    }, Math.min(2, window.devicePixelRatio || 1));
+    this.bloomPass.enabled = this.bloomEnabled;
+    this.bloomPass.strength = this.preset.bloomStrength;
+    this.bloomPass.radius = this.preset.bloomRadius;
+    this.bloomPass.threshold = this.preset.bloomThreshold;
+  }
+
+  private refreshWorldShadows(): void {
+    this.world.applyQuality({
+      mode: this.settings.quality,
+      shadowMap: this.effectiveShadow(),
+      shadows: true,
+      bloom: this.bloomEnabled,
+      lowPower: this.lowPower,
+      brazierLights: this.isTouch ? 2 : 4,
+    }, Math.min(2, window.devicePixelRatio || 1));
+  }
+
+  // ============================================================ menu / lifecycle
+  enterMenu(): void {
+    this.mode = 'menu';
+    this.input.setEnabled(false);
+    this.input.releasePointerLock();
+    this.enemies.clear();
+    this.projectiles.clear();
+    this.pickups.clear();
+    this.effects.clear();
+    this.player.reset();
+    this.weapons.reset();
+    this.weapons.setVisible(false);
+    this.ui.clearWaveBanner();
+    this.ui.setBoss(false, 0);
+    this.ui.syncRecords(this.records);
+    this.ui.syncSettings(this.settings);
+    this.ui.showMenu();
+    this.menuTime = 0;
+    this.camera.fov = 52;
+    this.camera.updateProjectionMatrix();
+    this.audio.setPaused(false);
+    this.audio.setCombat(0);
+  }
+
+  startRun(): void {
+    this.audio.unlock();
+    this.audio.uiStart();
+    this.audio.setPaused(false);
+    this.audio.setCombat(1);
+    if (this.isTouch) this.requestMobileImmersive();
+    this.enemies.clear();
+    this.projectiles.clear();
+    this.pickups.clear();
+    this.effects.clear();
+    this.ui.clearWaveBanner();
+    this.score = 0;
+    this.kills = 0;
+    this.critHits = 0;
+    this.comboKills = 0;
+    this.comboTimer = 0;
+    this.maxCombo = 1;
+    this.deathTimer = 0;
+    this.heartbeatTimer = 0;
+    this.lastGate = -1;
+    this.mode = 'playing';
+    this.player.reset();
+    this.weapons.reset();
+    this.weapons.setVisible(true);
+    this.ui.showGameplay();
+    this.ui.setScore(0);
+    this.ui.setHealth(this.player.health, PLAYER.maxHealth);
+    this.ui.setDash(1, false);
+    this.ui.setCombo(1, false, 0);
+    this.ui.setGameplayFx(0, false, false);
+    this.input.setEnabled(true);
+    this.input.releaseAll();
+    if (!this.isTouch) this.input.requestPointerLock();
+    this.beginWave(1);
+  }
+
+  private beginWave(wave: number): void {
+    this.waveNumber = wave;
+    this.wavePlan = getWavePlan(wave, this.compact);
+    this.spawnQueue = this.wavePlan.queue;
+    this.spawnIndex = 0;
+    this.spawnTimer = wave === 1 ? 0.9 : 0.65;
+    this.waveState = 'combat';
+    this.lastGate = -1;
+    const boss = this.wavePlan.hasBoss;
+    this.ui.setWave(wave, this.wavePlan.total, this.wavePlan.total, boss);
+    this.ui.showWaveBanner({
+      eyebrow: boss ? 'ONDATA ALFA' : 'ONDATA',
+      title: String(wave).padStart(2, '0'),
+      sub: this.waveSubtitle(wave, boss),
+      kind: boss ? 'boss' : 'normal',
+      duration: 2300,
+    });
+    this.audio.waveStart(boss);
+    this.world.pulsePortals(boss ? 1 : 0.65);
+  }
+
+  private waveSubtitle(wave: number, boss: boolean): string {
+    if (boss) return 'COLOSSO ALFA IN ARRIVO';
+    if (wave === 1) return 'I SEGUGI SONO ALLE PORTE';
+    if (wave === 2) return 'I CUSTODI SI SVEGLIANO';
+    if (wave === 3) return 'LE CENERI SI MUOVONO';
+    if (wave === 4) return 'IL COLOSSO SCENDE IN CAMPO';
+    const list = ["L'ARENA NON PERDONA", 'SEMPRE PIÙ VELOCI', 'MANTIENI LA POSIZIONE', 'RESISTI, GUERRIERO', 'NESSUN POSTO SICURO'];
+    return list[(wave - 1) % list.length];
+  }
+
+  pause(): void {
+    if (this.mode !== 'playing') return;
+    this.mode = 'paused';
+    this.input.setEnabled(false);
+    this.input.releasePointerLock();
+    this.audio.setPaused(true);
+    this.ui.showPause();
+  }
+
+  resume(): void {
+    if (this.mode !== 'paused') return;
+    this.audio.unlock();
+    this.audio.setPaused(false);
+    this.ui.hidePause();
+    this.mode = 'playing';
+    this.input.setEnabled(true);
+    this.ifDesktopRequestLock();
+  }
+
+  private ifDesktopRequestLock(): void {
+    if (!this.isTouch) this.input.requestPointerLock();
+  }
+
+  private finishRun(): void {
+    const prevHigh = this.records.highScore;
+    const isRecord = this.score > prevHigh;
+    this.records.highScore = Math.max(prevHigh, this.score);
+    this.records.bestWave = Math.max(this.records.bestWave, this.waveNumber);
+    this.records.totalKills += this.kills;
+    this.records.runs += 1;
+    saveRecords(this.records);
+    this.mode = 'gameover';
+    this.input.setEnabled(false);
+    this.audio.setCombat(0.12);
+    this.audio.setPaused(false);
+    const subtitle = this.waveNumber <= 2
+      ? "L'arena ha reclamato un altro guerriero."
+      : this.waveNumber <= 5
+        ? 'La tua fiamma si è spenta troppo presto.'
+        : this.waveNumber <= 9
+          ? 'I Custodi ricorderanno il tuo nome.'
+          : 'Leggenda incompiuta. L’arena ti attende ancora.';
+    this.ui.showGameOver({
+      score: this.score,
+      wave: this.waveNumber,
+      kills: this.kills,
+      crits: this.critHits,
+      maxCombo: this.maxCombo,
+      isRecord,
+      subtitle,
+    });
+  }
+
+  // ============================================================ input callbacks
+  private onPlayerDamaged(amount: number, sx: number, sz: number, died: boolean): void {
+    this.audio.hurt();
+    // directional indicator relative to view
+    const dx = sx - this.player.x;
+    const dz = sz - this.player.z;
+    if (Math.hypot(dx, dz) > 0.01) {
+      const rx = Math.cos(this.player.yaw);
+      const rz = -Math.sin(this.player.yaw);
+      const fx = -Math.sin(this.player.yaw);
+      const fz = -Math.cos(this.player.yaw);
+      const rel = Math.atan2(dx * rx + dz * rz, dx * fx + dz * fz);
+      this.ui.damageDirection(rel);
+    }
+    if (died) this.onPlayerDeath();
+    void amount;
+  }
+
+  private onPlayerDash(): void {
+    const d = this.player.dashDir;
+    this.audio.dash();
+    this.player.addShake(0.14);
+    this.effects.dashBurst(this.player.x, this.player.y, this.player.z, d.x, d.z);
+    for (let i = 0; i < 4; i++) {
+      this.effects.trail(
+        this.player.x + (Math.random() - 0.5) * 0.4, this.player.y + 0.5 + Math.random() * 1.0, this.player.z + (Math.random() - 0.5) * 0.4,
+        -d.x * 1.5, 0.2, -d.z * 1.5, 'cyan', 0.34, 0.34, 1.1,
+      );
+    }
+  }
+
+  private onPlayerDeath(): void {
+    if (this.mode !== 'playing') return;
+    this.mode = 'dying';
+    this.deathTimer = 0;
+    this.input.setEnabled(false);
+    this.input.releasePointerLock();
+    this.audio.gameOver();
+    this.audio.setCombat(0.1);
+    this.ui.clearWaveBanner();
+    this.ui.setBoss(false, 0);
+  }
+
+  private onGlobalKeyDown(e: KeyboardEvent): void {
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if (e.code === 'KeyM') {
+      this.toggleAudio();
+      return;
+    }
+    if (e.code === 'F3') {
+      e.preventDefault();
+      this.showFps = !this.showFps;
+      if (!this.showFps) this.ui.setFps(0, false);
+      return;
+    }
+    if (e.repeat) return;
+    if (e.target instanceof HTMLButtonElement) return; // let native button activation handle Enter/Space
+    if (e.code === 'Enter' || e.code === 'NumpadEnter') {
+      if (this.mode === 'menu' && !this.ui.controlsOpen) {
+        e.preventDefault();
+        this.startRun();
+      } else if (this.mode === 'gameover') {
+        e.preventDefault();
+        this.startRun();
+      } else if (this.mode === 'paused') {
+        e.preventDefault();
+        this.resume();
+      }
+    } else if (e.code === 'Escape') {
+      if (this.mode === 'paused' && !this.ui.controlsOpen) {
+        e.preventDefault();
+        this.resume();
+      }
+    }
+  }
+
+  // ============================================================ meta actions (from UI)
+  toggleAudio(): void {
+    this.settings.muted = !this.settings.muted;
+    saveSettings(this.settings);
+    if (!this.settings.muted) this.audio.unlock();
+    this.audio.setMuted(this.settings.muted);
+    this.ui.syncSettings(this.settings);
+    this.ui.showToast(this.settings.muted ? 'AUDIO DISATTIVATO' : 'AUDIO ATTIVATO');
+    if (!this.settings.muted) {
+      this.audio.uiClick();
+      if (this.mode === 'playing' || this.mode === 'dying') this.audio.setCombat(this.mode === 'playing' ? 1 : 0.1);
+      else if (this.mode === 'menu') this.audio.setCombat(0);
+    }
+  }
+
+  cycleQuality(): void {
+    this.settings.quality = nextQuality(this.settings.quality);
+    saveSettings(this.settings);
+    this.applyQualitySettings(true);
+    this.audio.unlock();
+    this.audio.uiClick();
+    this.ui.syncSettings(this.settings);
+    const label = this.settings.quality === 'auto' ? 'AUTO' : this.settings.quality === 'high' ? 'ALTA' : this.settings.quality === 'medium' ? 'MEDIA' : 'BASSA';
+    this.ui.showToast(`QUALITÀ · ${label}`);
+  }
+
+  setSensitivity(v: number): void {
+    this.settings.sensitivity = clamp(v, 0.4, 2);
+    saveSettings(this.settings);
+    this.input.setSensitivity(this.settings.sensitivity);
+  }
+
+  toggleFullscreen(): void {
+    this.audio.unlock();
+    this.audio.uiClick();
+    const doc = document as Document & { webkitFullscreenElement?: Element; webkitExitFullscreen?: () => Promise<void> };
+    const el = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => Promise<void> };
+    const fsEl = document.fullscreenElement || doc.webkitFullscreenElement;
+    if (!fsEl) {
+      const req = el.requestFullscreen ? el.requestFullscreen() : el.webkitRequestFullscreen ? el.webkitRequestFullscreen() : null;
+      if (req && typeof req.then === 'function') {
+        req.then(() => {
+          if (this.isTouch) {
+            const orient = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
+            if (orient && typeof orient.lock === 'function') {
+              try { void orient.lock('landscape').catch(() => undefined); } catch { /* noop */ }
+            }
+          }
+        }).catch(() => undefined);
+      }
+    } else {
+      if (document.exitFullscreen) void document.exitFullscreen().catch(() => undefined);
+      else if (doc.webkitExitFullscreen) void doc.webkitExitFullscreen().catch(() => undefined);
+    }
+  }
+
+  private requestMobileImmersive(): void {
+    try {
+      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+        void document.documentElement.requestFullscreen({ navigationUI: 'hide' }).then(() => {
+          const orient = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
+          if (orient && typeof orient.lock === 'function') {
+            try { void orient.lock('landscape').catch(() => undefined); } catch { /* noop */ }
+          }
+        }).catch(() => undefined);
+      }
+    } catch {
+      /* fullscreen is optional */
+    }
+  }
+
+  // ============================================================ combat
+  private onEnemySpawn(kind: EnemyKind, x: number, z: number, boss: boolean): void {
+    this.audio.spawn(x, z);
+    this.world.pulsePortals(boss ? 0.95 : 0.25);
+    if (boss) {
+      this.ui.showToast('COLOSSO ALFA IN ARENA');
+    }
+    void kind;
+  }
+
+  private onColossusSlam(x: number, z: number, radius: number): void {
+    this.audio.slam(x, z);
+    this.effects.shockwave(x, 0.16, z, 0xff6a22, radius * 0.3, radius * 1.28, 0.6);
+    this.effects.shockwave(x, 0.2, z, 0xffc06a, radius * 0.15, radius * 0.95, 0.42);
+    this.effects.explosion(x, 0.75, z, 'ember', 0.95, 14, 'hot');
+    // ring of ground sparks
+    for (let i = 0; i < 9; i++) {
+      const a = (i / 9) * Math.PI * 2 + Math.random() * 0.3;
+      const px = x + Math.cos(a) * radius * 0.86;
+      const pz = z + Math.sin(a) * radius * 0.86;
+      _normal.set(Math.cos(a) * 0.75, 0.66, Math.sin(a) * 0.75).normalize();
+      this.effects.impact(_hitPoint.set(px, 0.12, pz), _normal, 'ember', 6, 1.15, false);
+    }
+    const d = Math.hypot(this.player.x - x, this.player.z - z);
+    const shake = clamp(1.05 - d / 21, 0.12, 0.86);
+    this.player.addShake(shake);
+  }
+
+  private onFireShot(cfg: WeaponConfig, dirs: THREE.Vector3[], muzzle: THREE.Vector3): void {
+    _muzzle.copy(muzzle);
+    _origin.copy(this.camera.position);
+    this.camera.getWorldDirection(_dir);
+
+    if (cfg.audioName === 'pulse') this.audio.shootPulse();
+    else this.audio.shootScatter();
+    const flashColor = cfg.id === 'pulse' ? 0xff6a2a : 0xff8a2c;
+    const flashScale = cfg.id === 'pulse' ? 0.66 : 1.35;
+    this.effects.muzzleFlash(_muzzle, _dir, cfg.id === 'pulse' ? 0x35d4ff : flashColor, flashScale, cfg.id === 'pulse' ? 'cyan' : 'ember');
+    if (cfg.id === 'scatter') {
+      this.player.addRecoil(cfg.recoilPitch * (0.9 + Math.random() * 0.2), (Math.random() - 0.5) * 2 * cfg.recoilYaw);
+      this.player.addShake(0.2);
+    } else {
+      this.player.addRecoil(cfg.recoilPitch * (0.85 + Math.random() * 0.3), (Math.random() - 0.5) * 2 * cfg.recoilYaw);
+      this.player.addShake(0.035);
+    }
+
+    let anyHit = false;
+    let anyCrit = false;
+    let anyKilled = false;
+    for (let i = 0; i < dirs.length; i++) {
+      const assist = this.isTouch && (cfg.id === 'pulse' || i === 0);
+      const res = this.hitscan(_origin, dirs[i], cfg, _muzzle, assist, i === 0 ? 1.0 : 0.35);
+      if (res.enemyHit) {
+        anyHit = true;
+        if (res.crit) { anyCrit = true; this.critHits++; }
+        if (res.killed) anyKilled = true;
+      }
+    }
+    if (anyHit) {
+      this.ui.hitMarker(anyKilled ? 'kill' : anyCrit ? 'crit' : 'hit');
+      this.audio.hit(anyCrit);
+      if (anyKilled) this.audio.kill(comboMultiplier(this.comboKills));
+    }
+    this.enemies.flushDead();
+  }
+
+  private hitscan(
+    origin: THREE.Vector3, dir: THREE.Vector3, cfg: WeaponConfig, muzzle: THREE.Vector3,
+    aimAssist: boolean, tracerScale: number,
+  ): { enemyHit: boolean; crit: boolean; killed: boolean } {
+    let dx = dir.x;
+    let dy = dir.y;
+    let dz = dir.z;
+
+    // Touch aim magnetism: gently bend center shots toward the enemy closest to the crosshair.
+    if (aimAssist) {
+      let bestDot = Math.cos(0.062);
+      let bx = 0, by = 0, bz = 0;
+      let found = false;
+      for (const e of this.enemies.enemies) {
+        if (!e.active) continue;
+        e.getBodyCenter(_enemyCenter);
+        let tx = _enemyCenter.x - origin.x;
+        let ty = _enemyCenter.y - origin.y;
+        let tz = _enemyCenter.z - origin.z;
+        const tl = Math.hypot(tx, ty, tz) || 1;
+        tx /= tl; ty /= tl; tz /= tl;
+        const dot = tx * dx + ty * dy + tz * dz;
+        if (dot > bestDot) {
+          bestDot = dot; bx = tx; by = ty; bz = tz; found = true;
+        }
+      }
+      if (found) {
+        const k = 0.62;
+        dx = dx * (1 - k) + bx * k;
+        dy = dy * (1 - k) + by * k;
+        dz = dz * (1 - k) + bz * k;
+        const l = Math.hypot(dx, dy, dz) || 1;
+        dx /= l; dy /= l; dz /= l;
+      }
+    }
+
+    let bestT = cfg.range;
+    let hitType: 'none' | 'enemy' | 'obstacle' | 'floor' = 'none';
+    let bestEnemy: Enemy | null = null;
+    let crit = false;
+    let obsX = 0;
+    let obsZ = 0;
+
+    for (const e of this.enemies.enemies) {
+      if (!e.active) continue;
+      const r = e.raycast(origin.x, origin.y, origin.z, dx, dy, dz);
+      if (r && r.t > 0.05 && r.t < bestT) {
+        bestT = r.t;
+        bestEnemy = e;
+        crit = r.crit;
+        hitType = 'enemy';
+      }
+    }
+    for (const c of ARENA.obstacles) {
+      const t = rayVerticalCylinder(origin.x, origin.y, origin.z, dx, dy, dz, c.x, c.z, c.r * 0.96, 0, c.h);
+      if (t !== null && t > 0.05 && t < bestT) {
+        bestT = t;
+        hitType = 'obstacle';
+        bestEnemy = null;
+        crit = false;
+        obsX = c.x; obsZ = c.z;
+      }
+    }
+    if (dy < -0.0001) {
+      const t = -origin.y / dy;
+      if (t > 0.05 && t < bestT) {
+        const hx = origin.x + dx * t;
+        const hz = origin.z + dz * t;
+        if (hx * hx + hz * hz <= 21.2 * 21.2) {
+          bestT = t;
+          hitType = 'floor';
+          bestEnemy = null;
+          crit = false;
+        }
+      }
+    }
+
+    const hitX = origin.x + dx * bestT;
+    const hitY = origin.y + dy * bestT;
+    const hitZ = origin.z + dz * bestT;
+    let enemyHit = false;
+    let killed = false;
+
+    if (hitType === 'enemy' && bestEnemy) {
+      let dmg = cfg.damage;
+      if (bestT > cfg.falloffStart) {
+        const f = clamp(1 - (bestT - cfg.falloffStart) / Math.max(0.01, cfg.falloffEnd - cfg.falloffStart), 0, 1);
+        dmg *= cfg.falloffMin + (1 - cfg.falloffMin) * f;
+      }
+      if (crit) dmg *= cfg.critMult;
+      const res = bestEnemy.takeDamage(dmg, crit, dx, dz, hitX, hitY, hitZ);
+      enemyHit = true;
+      if (res.killed) {
+        killed = true;
+        this.registerKill(bestEnemy, crit, hitX, hitY, hitZ);
+      }
+    } else if (hitType === 'obstacle') {
+      _normal.set(hitX - obsX, 0.08, hitZ - obsZ).normalize();
+      this.effects.impact(_hitPoint.set(hitX, hitY, hitZ), _normal, cfg.id === 'pulse' ? 'cyan' : 'ember', 6, 0.86, false);
+    } else if (hitType === 'floor') {
+      this.effects.impact(_hitPoint.set(hitX, Math.max(0.06, hitY), hitZ), _normal.set(0, 1, 0), cfg.id === 'pulse' ? 'cyan' : 'ember', 5, 0.82, false);
+    }
+
+    // tracer
+    if (hitType === 'none') {
+      _tracerEnd.set(origin.x + dx * 58, origin.y + dy * 58, origin.z + dz * 58);
+    } else {
+      _tracerEnd.set(hitX, hitY, hitZ);
+    }
+    const width = (cfg.id === 'pulse' ? 0.028 : 0.02) * tracerScale;
+    const life = cfg.id === 'pulse' ? 0.062 : 0.085;
+    this.effects.tracer(muzzle, _tracerEnd, cfg.tracerColor, width, life);
+
+    return { enemyHit, crit, killed };
+  }
+
+  private registerKill(enemy: Enemy, crit: boolean, hitX: number, hitY: number, hitZ: number): void {
+    this.kills++;
+    this.comboKills++;
+    this.comboTimer = WAVE.comboWindow;
+    const mult = comboMultiplier(this.comboKills);
+    this.maxCombo = Math.max(this.maxCombo, mult);
+    const baseScore = ENEMIES[enemy.kind].score * (enemy.boss ? 1.6 : 1);
+    const gain = killScore(baseScore, this.comboKills, crit);
+    this.score += gain;
+    if (enemy.boss) this.ui.showToast('COLOSSO ALFA ELIMINATO');
+    this.ui.setScore(this.score, true);
+    this.ui.scorePop(`+${formatScore(gain)}${mult > 1 ? `  ×${mult}` : ''}`, crit ? 'crit' : 'score');
+
+    // explosion at the enemy chest
+    enemy.getCenter(_center);
+    const power = enemy.kind === 'colossus' ? (enemy.boss ? 2.2 : 1.8) : enemy.kind === 'warden' ? 0.98 : 0.72;
+    const debris = enemy.kind === 'colossus' ? (enemy.boss ? 30 : 24) : enemy.kind === 'warden' ? 11 : 8;
+    this.effects.explosion(_center.x, _center.y, _center.z, 'ember', power, debris, 'enemy');
+    this.audio.explosion(enemy.x, enemy.z, power, enemy.kind === 'colossus' ? 'large' : 'enemy');
+    const nearShake = enemy.kind === 'colossus' ? (enemy.boss ? 0.72 : 0.56) : enemy.kind === 'warden' ? 0.16 : 0.11;
+    const dist = Math.hypot(enemy.x - this.player.x, enemy.z - this.player.z);
+    this.player.addShake(nearShake * clamp(1 - dist / 26, 0.35, 1));
+    this.world.pulsePortals(enemy.kind === 'colossus' ? 0.5 : 0.12);
+
+    // health pickup drop
+    const chance = Math.min(1, enemy.cfg.healthDrop + (this.player.health < PLAYER.maxHealth * 0.5 ? 0.09 : 0));
+    if (Math.random() < chance) {
+      const amount = enemy.kind === 'colossus' ? 34 : 24;
+      this.pickups.spawn(enemy.x, enemy.z, amount);
+    }
+    // clamp drop position inside arena handled by PickupSystem
+    void hitX; void hitY; void hitZ;
+  }
+
+  // ============================================================ wave update
+  private updateWaves(dt: number): void {
+    if (this.waveState === 'combat') {
+      if (this.spawnIndex < this.spawnQueue.length) {
+        this.spawnTimer -= dt;
+        if (this.spawnTimer <= 0) {
+          if (this.enemies.aliveCount < this.wavePlan.maxAlive) {
+            this.spawnNext();
+            this.spawnTimer = this.wavePlan.spawnInterval * (0.82 + Math.random() * 0.36);
+          } else {
+            this.spawnTimer = 0.1;
+          }
+        }
+      }
+      if (this.spawnIndex >= this.spawnQueue.length && this.enemies.aliveCount === 0) {
+        this.onWaveCleared();
+      }
+    } else if (this.waveState === 'cleared') {
+      this.clearTimer -= dt;
+      if (this.clearTimer <= 0) this.beginWave(this.waveNumber + 1);
+    }
+  }
+
+  private spawnNext(): void {
+    const spec = this.spawnQueue[this.spawnIndex++];
+    const gates = ARENA.gates;
+    let chosen = this.lastGate;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const idx = Math.floor(Math.random() * gates.length);
+      if (idx === this.lastGate) continue;
+      const g = gates[idx];
+      const d = Math.hypot(g.x - this.player.x, g.z - this.player.z);
+      if (d < 6 && attempt < 6) continue;
+      chosen = idx;
+      break;
+    }
+    if (chosen < 0) chosen = Math.floor(Math.random() * gates.length);
+    this.lastGate = chosen;
+    const g = gates[chosen];
+    const a = g.angle;
+    const jitter = (Math.random() - 0.5) * 1.6;
+    const px = g.x * 0.985 - Math.sin(a) * jitter;
+    const pz = g.z * 0.985 - Math.cos(a) * jitter;
+    this.enemies.spawn(spec.kind, px, pz, {
+      hpMult: this.wavePlan.hpMult,
+      speedMult: this.wavePlan.speedMult,
+      damageMult: this.wavePlan.damageMult,
+      boss: spec.boss,
+    });
+  }
+
+  private onWaveCleared(): void {
+    const bonus = waveClearBonus(this.waveNumber);
+    this.score += bonus;
+    this.waveState = 'cleared';
+    this.clearTimer = 3.0;
+    this.ui.setScore(this.score, true);
+    this.ui.setWave(this.waveNumber, 0, this.wavePlan.total, this.wavePlan.hasBoss);
+    const before = this.player.health;
+    this.player.heal(WAVE.clearHeal);
+    const healed = Math.round(this.player.health - before);
+    this.weapons.refillScatter();
+    this.audio.waveClear();
+    this.ui.scorePop(`+${formatScore(bonus)} BONUS`, 'crit');
+    if (healed > 0) this.ui.scorePop(`+${healed} INTEGRITÀ`, 'pickup');
+    this.ui.showWaveBanner({
+      eyebrow: 'ONDATA COMPLETATA',
+      title: `+${formatScore(bonus)}`,
+      sub: 'ENERGIA RIPRISTINATA · BREACHER CARICO',
+      kind: 'clear',
+      duration: 2500,
+    });
+    this.world.pulsePortals(0.8);
+  }
+
+  // ============================================================ main loop
+  private loop = (now: number): void => {
+    requestAnimationFrame(this.loop);
+    const rawDt = (now - this.lastNow) / 1000;
+    this.lastNow = now;
+    const frameDt = Math.min(0.1, Math.max(0.0005, rawDt));
+    this.realTime += frameDt;
+
+    this.updateFps(rawDt);
+    this.step(this.mode === 'playing' || this.mode === 'dying' ? Math.min(0.05, frameDt) : Math.min(0.05, frameDt), frameDt);
+
+    this.finishPass.uniforms.uTime.value = this.realTime;
+    const baseAberration = 0.00075;
+    this.finishPass.uniforms.uAberration.value = baseAberration + this.player.hitFlash * 0.007 + (this.player.isDashing ? 0.004 : 0);
+    // On integrated/mobile GPUs dynamic shadows refresh every other frame: visually identical at 30 Hz, half the cost.
+    this.frameId++;
+    const shadowEvery = this.shadowInterval;
+    if (shadowEvery > 1) {
+      this.renderer.shadowMap.autoUpdate = false;
+      this.renderer.shadowMap.needsUpdate = this.frameId % shadowEvery === 0;
+    } else {
+      this.renderer.shadowMap.autoUpdate = true;
+    }
+    this.composer.render();
+  };
+
+  private step(dt: number, realDt: number): void {
+    if (this.mode === 'loading') {
+      this.updateMenuCamera(realDt);
+      this.world.update(realDt);
+      this.effects.update(realDt);
+      return;
+    }
+    if (this.mode === 'menu') {
+      this.menuTime += realDt;
+      this.updateMenuCamera(realDt);
+      this.effects.emitBraziers(this.world.brazierPoints, realDt);
+      this.world.update(realDt);
+      this.effects.update(realDt);
+      return;
+    }
+    if (this.mode === 'paused' || this.mode === 'gameover') {
+      return;
+    }
+    if (this.mode === 'playing') {
+      this.updatePlaying(dt);
+      return;
+    }
+    if (this.mode === 'dying') {
+      this.deathTimer += dt;
+      this.player.update(dt, { moveX: 0, moveZ: 0, lookDX: 0, lookDY: 0, aiming: false, allowInput: false });
+      const slow = dt * 0.26;
+      this.enemies.update(slow, false);
+      this.projectiles.update(slow, this.player, {
+        onImpact: (x, y, z, hitPlayer) => {
+          this.audio.orbImpact(x, z);
+          void y; void hitPlayer;
+        },
+      });
+      this.pickups.update(slow, this.player, {
+        onCollect: () => { /* no pickups while dying */ },
+      });
+      this.effects.emitBraziers(this.world.brazierPoints, dt);
+      this.world.update(dt * 0.65);
+      this.effects.update(dt * 0.9);
+      this.ui.setGameplayFx(Math.max(0.35, this.player.hitFlash), false, false);
+      if (this.deathTimer >= 1.35) this.finishRun();
+    }
+  }
+
+  private updatePlaying(dt: number): void {
+    const ctlAim = this.input.aiming && !this.isTouch;
+    const mv = this.input.getMove();
+    const look = this.input.consumeLook();
+    this.audio.setListener(this.player.x, this.player.z, this.player.yaw);
+
+    this.player.update(dt, {
+      moveX: mv.x, moveZ: mv.z, lookDX: look.dx, lookDY: look.dy, aiming: ctlAim, allowInput: true,
+    });
+    if (this.mode !== 'playing') {
+      // defensive: death is resolved through callbacks in enemy/projectile updates
+    }
+
+    this.weapons.update(dt, {
+      firing: this.input.firing,
+      aiming: ctlAim,
+      canFire: this.player.alive,
+      lookDX: look.dx,
+      lookDY: look.dy,
+      moveSpeedRatio: this.player.getSpeed() / PLAYER.speed,
+      time: this.realTime,
+    });
+
+    // combo window
+    if (this.comboKills > 0) {
+      this.comboTimer -= dt;
+      if (this.comboTimer <= 0) {
+        this.comboKills = 0;
+        this.comboTimer = 0;
+      }
+    }
+
+    this.updateWaves(dt);
+    this.enemies.update(dt, this.player.alive);
+
+    this.projectiles.update(dt, this.player, {
+      onImpact: (x, y, z) => { this.audio.orbImpact(x, z); void y; },
+    });
+
+    this.pickups.update(dt, {
+      x: this.player.x, y: this.player.y, z: this.player.z,
+      alive: this.player.alive, health: this.player.health, maxHealth: PLAYER.maxHealth,
+    }, {
+      onCollect: (x, y, z, amount) => {
+        this.effects.pickupBurst(x, y, z);
+        this.player.heal(amount);
+        this.effects.pickupBurst(this.player.x, this.player.y + 1.1, this.player.z);
+        this.ui.scorePop(`+${amount} INTEGRITÀ`, 'pickup');
+      },
+    });
+
+    // low-health heartbeat
+    if (this.player.alive && this.player.health / PLAYER.maxHealth <= 0.32) {
+      this.heartbeatTimer -= dt;
+      if (this.heartbeatTimer <= 0) {
+        this.audio.heartbeat();
+        this.heartbeatTimer = 0.92;
+      }
+    } else {
+      this.heartbeatTimer = 0.2;
+    }
+
+    this.effects.emitBraziers(this.world.brazierPoints, dt);
+    this.world.update(dt);
+    this.effects.update(dt);
+
+    // HUD
+    const remaining = (this.spawnQueue.length - this.spawnIndex) + this.enemies.aliveCount;
+    this.ui.setWave(this.waveNumber, remaining, this.wavePlan.total, this.wavePlan.hasBoss);
+    const bossEnemy = this.enemies.enemies.find((e) => e.alive && e.boss);
+    this.ui.setBoss(!!bossEnemy, bossEnemy ? bossEnemy.hp / bossEnemy.maxHp : 0);
+    this.ui.setHealth(this.player.health, PLAYER.maxHealth);
+    this.ui.setDash(this.player.dashReadyRatio, this.player.dashCooldown > 0);
+    this.ui.setCombo(comboMultiplier(this.comboKills), this.comboTimer > 0 && this.comboKills > 0, this.comboTimer / WAVE.comboWindow);
+    this.ui.setWeapon(this.weapons.getHudState());
+    this.ui.setCrosshair(ctlAim, this.input.firing && this.player.alive, !this.player.alive);
+    this.ui.setGameplayFx(this.player.hitFlash, this.player.isDashing, this.player.isLowHealth);
+  }
+
+  private updateFps(rawDt: number): void {
+    if (rawDt <= 0 || rawDt > 0.25) return;
+    this.fpsWindow += rawDt;
+    this.fpsFrames++;
+    if (this.fpsWindow >= 0.5) {
+      const fps = this.fpsFrames / this.fpsWindow;
+      this.fpsAvg = this.fpsAvg * 0.45 + fps * 0.55;
+      if (this.showFps) this.ui.setFps(this.fpsAvg, this.mode === 'playing');
+      if (this.mode === 'playing' && this.settings.quality === 'auto') {
+        if (this.fpsAvg < 50) this.slowTime += this.fpsWindow;
+        else this.slowTime = Math.max(0, this.slowTime - this.fpsWindow * 0.5);
+        if (this.slowTime >= 1.8 && this.adaptiveStep < 4) {
+          this.adaptiveStep++;
+          this.slowTime = 0;
+          this.bloomEnabled = this.preset.bloom && this.adaptiveStep < 4;
+          this.bloomPass.enabled = this.bloomEnabled;
+          this.applySizing();
+          this.refreshWorldShadows();
+          if (this.showFps) this.ui.setFps(this.fpsAvg, true);
+        }
+      }
+      this.fpsWindow = 0;
+      this.fpsFrames = 0;
+    }
+  }
+
+  private updateMenuCamera(_dt: number): void {
+    const t = this.menuTime;
+    const orbit = 0.67 + Math.sin(t * 0.075) * 0.09;
+    const radius = 27.6;
+    const cam = this.camera;
+    cam.position.set(
+      Math.cos(orbit) * radius,
+      8.3 + Math.sin(t * 0.17) * 0.35,
+      Math.sin(orbit) * radius,
+    );
+    const tx = -7.6 + Math.sin(t * 0.1) * 0.6;
+    const ty = 2.25 + Math.sin(t * 0.13) * 0.12;
+    const tz = -3.4;
+    cam.lookAt(tx, ty, tz);
+    if (Math.abs(cam.fov - 52) > 0.01) {
+      cam.fov = 52;
+      cam.updateProjectionMatrix();
+    }
+    cam.updateMatrixWorld();
+  }
+
+  // ============================================================ debug / automation helpers
+  getDebugState(): Record<string, unknown> {
+    const info = this.renderer.info;
+    return {
+      mode: this.mode,
+      gpuTier: this.gpuTier,
+      gpuName: this.gpuName,
+      wave: this.waveNumber,
+      waveState: this.waveState,
+      wavePlan: { total: this.wavePlan.total, stalkers: this.wavePlan.stalkers, wardens: this.wavePlan.wardens, colossi: this.wavePlan.colossi, boss: this.wavePlan.hasBoss },
+      queued: this.spawnQueue.length - this.spawnIndex,
+      alive: this.enemies.aliveCount,
+      score: this.score,
+      kills: this.kills,
+      crits: this.critHits,
+      combo: this.comboKills,
+      health: this.player.health,
+      dash: this.player.dashReadyRatio,
+      player: { x: this.player.x, y: this.player.y, z: this.player.z, yaw: this.player.yaw, pitch: this.player.pitch },
+      weapon: this.weapons.getHudState(),
+      fps: this.fpsAvg,
+      quality: this.settings.quality,
+      preset: this.presetName,
+      adaptiveStep: this.adaptiveStep,
+      dpr: this.renderer.getPixelRatio(),
+      calls: info.render.calls,
+      triangles: info.render.triangles,
+      isTouch: this.isTouch,
+    };
+  }
+
+  debugStart(): void { this.startRun(); }
+  debugSpawn(kind: EnemyKind, x?: number, z?: number, boss = false): void {
+    const px = x ?? (Math.random() - 0.5) * 10;
+    const pz = z ?? -8 - Math.random() * 6;
+    const mult = this.wavePlan;
+    this.enemies.spawn(kind, px, pz, { hpMult: mult.hpMult, speedMult: mult.speedMult, damageMult: mult.damageMult, boss });
+  }
+  debugDamage(amount: number): void {
+    this.player.invuln = 0;
+    this.player.dashTimer = 0;
+    this.player.takeDamage(amount, this.player.x, this.player.z - 2);
+  }
+  debugSetScore(v: number): void { this.score = v; this.ui.setScore(v, true); }
+  debugKillAll(): void {
+    for (const e of this.enemies.enemies) {
+      if (e.alive) {
+        e.takeDamage(99999, false, 0, 1, e.x, 1, e.z);
+        this.registerKill(e, false, e.x, 1, e.z);
+      }
+    }
+    this.enemies.flushDead();
+  }
+  debugLook(yaw: number, pitch: number): void { this.player.yaw = yaw; this.player.pitch = pitch; }
+  debugInput(dx: number, dy: number): void { this.input.addLookPixels(dx, dy); }
+  debugCycleQuality(): void { this.cycleQuality(); }
+}
