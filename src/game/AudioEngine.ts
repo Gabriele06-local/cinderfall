@@ -40,6 +40,9 @@ export class AudioEngine {
   private listenerYaw = 0;
   private stepFlip = false;
   private unlocked = false;
+  private masterVol = 1;
+  private musicVol = 1;
+  private sfxVol = 1;
 
   get available(): boolean {
     return typeof window !== 'undefined' && !!(window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext);
@@ -145,8 +148,20 @@ export class AudioEngine {
 
   private applyMaster(ramp = 0.2): void {
     if (!this.ctx) return;
-    const target = this.muted ? 0 : this.paused ? 0.26 : 0.82;
+    const base = this.paused ? 0.26 : 0.82;
+    const target = this.muted ? 0 : base * this.masterVol;
     this.master.gain.setTargetAtTime(target, this.ctx.currentTime, ramp);
+    this.musicBus.gain.setTargetAtTime(0.62 * this.musicVol, this.ctx.currentTime, ramp);
+    this.sfxBus.gain.setTargetAtTime(0.9 * this.sfxVol, this.ctx.currentTime, ramp);
+  }
+
+  /** Relative mix volumes (0..1). */
+  setVolumes(master: number, music: number, sfx: number): void {
+    const c = (v: number) => Math.max(0, Math.min(1, v));
+    this.masterVol = c(master);
+    this.musicVol = c(music);
+    this.sfxVol = c(sfx);
+    this.applyMaster(0.05);
   }
 
   private applyLayerGains(ramp = 0.4): void {
@@ -729,5 +744,34 @@ export class AudioEngine {
     this.tone('sawtooth', 160, 520, t, 0.32, 0.12, this.sfxBus, 'lowpass', 2000, 1.5);
     this.tone('sine', 520, 800, t + 0.2, 0.35, 0.1, this.sfxBus);
     this.noise(t, 0.5, 0.12, this.sfxBus, 'bandpass', 400, 2600, 1.2);
+  }
+
+  /** Short positive confirmation blip used by settings, HUD editor and tutorial steps. */
+  uiToggle(on = true): void {
+    if (!this.ready()) return;
+    const t = this.now();
+    this.tone('triangle', on ? 560 : 420, on ? 820 : 300, t, 0.07, 0.06, this.sfxBus);
+  }
+
+  /** Level-complete fanfare with a warm final chord. */
+  levelComplete(): void {
+    if (!this.ready()) return;
+    const t = this.now();
+    const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5];
+    notes.forEach((f, i) => {
+      this.tone('triangle', f, f, t + i * 0.09, 0.42, 0.085, this.sfxBus);
+      this.tone('sine', f * 0.5, f * 0.5, t + i * 0.09, 0.5, 0.05, this.sfxBus);
+    });
+    this.tone('sawtooth', 261.63, 261.63, t + 0.46, 1.1, 0.07, this.sfxBus, 'lowpass', 1400, 1.2);
+    this.tone('sine', 392, 392, t + 0.46, 1.0, 0.07, this.sfxBus);
+    this.noise(t + 0.42, 0.7, 0.05, this.sfxBus, 'highpass', 2200, 7000, 0.8);
+  }
+
+  /** Soft reload-complete / shell-ready click. */
+  reloadDone(): void {
+    if (!this.ready()) return;
+    const t = this.now();
+    this.tone('square', 300, 520, t, 0.045, 0.045, this.sfxBus, 'bandpass', 900, 2);
+    this.noise(t, 0.04, 0.05, this.sfxBus, 'highpass', 1800, 2600, 0.7);
   }
 }

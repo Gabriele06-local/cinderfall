@@ -730,6 +730,7 @@ export class EnemyManager {
   private flow: FlowField | null = null;
   private flowTimer = 0;
   private flowCell = -1;
+  private readonly dying: Array<{ enemy: Enemy; t: number; baseScale: number; spin: number }> = [];
 
   /** Switches AI navigation between the free Arena and a generated level with wall/cover flow fields. */
   setWorld(levelPlan: LevelPlan | null, collision: CollisionWorld): void {
@@ -823,6 +824,27 @@ export class EnemyManager {
     }
     this.separate();
     this.flushDead();
+    this.updateDying(dt);
+  }
+
+  /** Short, punchy elimination animation: pop, spin and shrink into embers before disposal. */
+  private updateDying(dt: number): void {
+    for (let i = this.dying.length - 1; i >= 0; i--) {
+      const d = this.dying[i];
+      d.t += dt / 0.44;
+      const t = Math.min(1, d.t);
+      const root = d.enemy.root;
+      const pop = 1 + 0.24 * Math.sin(Math.PI * Math.min(1, t * 1.5));
+      const shrink = t < 0.32 ? 1 : Math.max(0.001, 1 - Math.pow((t - 0.32) / 0.68, 1.7));
+      root.scale.setScalar(Math.max(0.001, d.baseScale * pop * shrink));
+      root.rotation.y += d.spin * dt * (4 + t * 12);
+      root.rotation.z = Math.sin(t * Math.PI) * 0.42 * d.spin;
+      root.position.y += dt * 1.35 * (1 - t);
+      if (t >= 1) {
+        d.enemy.dispose(this.scene);
+        this.dying.splice(i, 1);
+      }
+    }
   }
 
   private separate(): void {
@@ -860,8 +882,13 @@ export class EnemyManager {
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
       if (!e.alive) {
-        e.dispose(this.scene);
         this.enemies.splice(i, 1);
+        this.dying.push({
+          enemy: e,
+          t: 0,
+          baseScale: Math.max(e.scale, e.root.scale.x || e.scale),
+          spin: Math.random() < 0.5 ? -1 : 1,
+        });
       }
     }
   }
@@ -869,6 +896,8 @@ export class EnemyManager {
   clear(): void {
     for (const e of this.enemies) e.dispose(this.scene);
     this.enemies.length = 0;
+    for (const d of this.dying) d.enemy.dispose(this.scene);
+    this.dying.length = 0;
   }
 
   get aliveCount(): number {

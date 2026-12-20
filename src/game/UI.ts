@@ -1,6 +1,8 @@
 import { formatScore } from './math';
-import type { CampaignProgress, QualityMode, Records, Settings, WeaponId } from './config';
+import { DEFAULT_SETTINGS } from './config';
+import type { CampaignProgress, CrosshairShape, QualityMode, Records, Settings, WeaponId } from './config';
 import { getTheme } from './level/themes';
+import { LayoutController } from './LayoutController';
 
 export interface UIActions {
   onPlay: () => void;
@@ -11,9 +13,14 @@ export interface UIActions {
   onMenu: () => void;
   onPause: () => void;
   onToggleAudio: () => void;
-  onCycleQuality: () => void;
   onFullscreen: () => void;
-  onSensitivity: (value: number) => void;
+  onSetting: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
+  onResetSettings: () => void;
+  onTutorialStart: () => void;
+  onTutorialSkip: () => void;
+  onLayoutOpen: () => void;
+  onLayoutClose: () => void;
+  onUiSound: () => void;
 }
 
 export interface WeaponHudState {
@@ -22,7 +29,7 @@ export interface WeaponHudState {
   ammo: number;
   magazine: number;
   reloading: boolean;
-  reloadRatio: number; // 0..1 progress
+  reloadRatio: number;
   empty: boolean;
   status: string;
   otherLabel: string;
@@ -44,6 +51,8 @@ export interface GameOverData {
   kills: number;
   crits: number;
   maxCombo: number;
+  accuracy: number;
+  timeSeconds: number;
   badgeText: string | null;
   subtitle: string;
   retryLabel: string;
@@ -56,18 +65,51 @@ export interface LevelCompleteData {
   bonus: number;
   totalScore: number;
   kills: number;
+  crits: number;
+  maxCombo: number;
+  accuracy: number;
   timeSeconds: number;
   isRecord: boolean;
   nextLevel: number;
   nextThemeName: string;
 }
 
+export interface KillFeedEntry {
+  weapon: string;
+  enemy: string;
+  score: number;
+  crit: boolean;
+  combo: number;
+  boss?: boolean;
+}
+
+export interface TutorialStepView {
+  title: string;
+  text: string;
+  keys: string[];
+  target?: string;
+}
+
 const QUALITY_LABEL: Record<QualityMode, string> = {
   auto: 'AUTO',
-  high: 'ALTA',
-  medium: 'MEDIA',
-  low: 'BASSA',
+  low: 'LOW',
+  medium: 'MEDIUM',
+  high: 'HIGH',
+  ultra: 'ULTRA',
 };
+
+const TOGGLE_KEYS = {
+  'set-accel': 'acceleration',
+  'set-inverty': 'invertY',
+  'set-haptics': 'haptics',
+  'set-showfps': 'showFps',
+  'set-muted': 'muted',
+  'set-hitmarkers': 'hitMarkers',
+  'set-damagenumbers': 'damageNumbers',
+  'set-killfeed': 'killFeed',
+} as const;
+
+type ToggleId = keyof typeof TOGGLE_KEYS;
 
 function $<T extends Element = HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -80,8 +122,13 @@ function formatTime(seconds: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
+function formatPct(v: number): string {
+  return `${Math.round(Math.max(0, Math.min(1, v)) * 100)}%`;
+}
+
 export class UI {
   readonly touch: boolean;
+  readonly layout: LayoutController;
   private readonly app = $<HTMLDivElement>('app');
   private readonly loading = $<HTMLElement>('screen-loading');
   private readonly menu = $<HTMLElement>('screen-menu');
@@ -89,8 +136,15 @@ export class UI {
   private readonly pause = $<HTMLElement>('screen-pause');
   private readonly gameover = $<HTMLElement>('screen-gameover');
   private readonly levelComplete = $<HTMLElement>('screen-levelcomplete');
+  private readonly settingsScreen = $<HTMLElement>('screen-settings');
   private readonly touchControls = $<HTMLDivElement>('touch-controls');
   private readonly controlsPanel = $<HTMLDivElement>('controls-panel');
+  private readonly tutorial = $<HTMLElement>('tutorial-overlay');
+  private readonly tutorialRing = $<HTMLElement>('tutorial-ring');
+  private readonly transitionVeil = $<HTMLElement>('transition-veil');
+  private readonly transitionLabel = $<HTMLElement>('transition-label');
+  private readonly netBanner = $<HTMLElement>('net-banner');
+  private readonly netStatus = $<HTMLElement>('net-status');
 
   private readonly loadingFill = $<HTMLElement>('loading-fill');
   private readonly loadingPercent = $<HTMLElement>('loading-percent');
@@ -125,6 +179,7 @@ export class UI {
   private readonly hudReloadFill = $<HTMLElement>('hud-reload-fill');
   private readonly weaponTabs = Array.from(document.querySelectorAll<HTMLElement>('.weapon-tab'));
   private readonly hudCrosshair = $<HTMLElement>('hud-crosshair');
+  private readonly chPreview = $<HTMLElement>('ch-preview');
   private readonly hitmarker = $<HTMLElement>('hitmarker');
   private readonly reloadLabel = $<HTMLElement>('reload-label');
   private readonly reloadRingFg = $<SVGCircleElement>('reload-ring-fg');
@@ -134,6 +189,8 @@ export class UI {
   private readonly waveBannerTitle = $<HTMLElement>('wave-banner-title');
   private readonly waveBannerSub = $<HTMLElement>('wave-banner-sub');
   private readonly scoreLayer = $<HTMLElement>('score-layer');
+  private readonly damageLayer = $<HTMLElement>('damage-layer');
+  private readonly killFeed = $<HTMLElement>('kill-feed');
   private readonly damageVignette = $<HTMLElement>('damage-vignette');
   private readonly lowHealthVignette = $<HTMLElement>('low-health-vignette');
   private readonly dashVignette = $<HTMLElement>('dash-vignette');
@@ -146,13 +203,14 @@ export class UI {
   private readonly quickhints = $<HTMLElement>('menu-quickhints');
 
   private readonly btnControls = $<HTMLButtonElement>('btn-controls');
-  private readonly sensitivity = $<HTMLInputElement>('sensitivity');
-  private readonly sensitivityValue = $<HTMLOutputElement>('sensitivity-value');
 
   private waveBannerTimer = 0;
   private waveBannerOutTimer = 0;
   private toastTimer = 0;
+  private veilTimer = 0;
   private reloadRingLen = 2 * Math.PI * 18;
+  private settings: Settings = { ...DEFAULT_SETTINGS };
+  private tutorialTarget: string | null = null;
 
   // Cached values to avoid unnecessary DOM writes in the render loop.
   private cache = {
@@ -174,11 +232,18 @@ export class UI {
     this.touch = touch;
     document.body.classList.toggle('is-touch', touch);
     if (!touch) this.playKeyHint.hidden = false;
+    this.layout = new LayoutController({
+      onSound: () => this.actions.onUiSound(),
+      onClose: () => { this.actions.onLayoutClose(); this.refreshTutorialRing(); },
+    });
     this.bind();
+    this.bindSettings();
     this.reloadRingFg.style.strokeDasharray = `${this.reloadRingLen}`;
     this.reloadRingFg.style.strokeDashoffset = `${this.reloadRingLen}`;
+    this.syncSettings(this.settings);
   }
 
+  // ============================================================ bindings
   private bind(): void {
     const click = (id: string, fn: () => void) => {
       const el = $(id);
@@ -198,9 +263,18 @@ export class UI {
     click('btn-next-level', () => this.actions.onNextLevel());
     click('btn-menu-levelcomplete', () => this.actions.onMenu());
     click('btn-hud-pause', () => { if (!this.pause.hidden) return; this.actions.onPause(); });
-    for (const id of ['btn-quality', 'btn-quality-pause']) click(id, () => this.actions.onCycleQuality());
-    for (const id of ['btn-audio', 'btn-audio-pause', 'btn-hud-audio']) click(id, () => this.actions.onToggleAudio());
+    click('btn-hud-audio', () => this.actions.onToggleAudio());
     for (const id of ['btn-fullscreen', 'btn-fullscreen-pause', 'btn-hud-fullscreen']) click(id, () => this.actions.onFullscreen());
+    click('btn-settings', () => this.openSettings());
+    click('btn-settings-pause', () => this.openSettings());
+    click('btn-settings-close', () => this.closeSettings());
+    click('btn-settings-done', () => this.closeSettings());
+    click('btn-settings-reset', () => { this.actions.onResetSettings(); });
+    click('btn-open-layout', () => this.openLayoutEditor());
+    click('btn-layout-pause', () => this.openLayoutEditor());
+    click('btn-replay-tutorial', () => { this.closeSettings(); this.actions.onTutorialStart(); });
+    click('btn-tutorial', () => this.actions.onTutorialStart());
+    click('btn-tutorial-skip', () => this.actions.onTutorialSkip());
 
     this.btnControls.addEventListener('click', () => {
       if (this.controlsPanel.hidden) this.openControls();
@@ -208,21 +282,84 @@ export class UI {
     });
     $('btn-controls-close').addEventListener('click', () => this.closeControls());
 
-    this.sensitivity.addEventListener('input', () => {
-      const v = parseFloat(this.sensitivity.value);
-      this.sensitivityValue.textContent = v.toFixed(2);
-      this.actions.onSensitivity(v);
-    });
-
     window.addEventListener('keydown', (e) => {
-      if (e.code === 'Escape' && !this.controlsPanel.hidden) {
+      if (e.code !== 'Escape') return;
+      if (this.layout.isOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.layout.close();
+        this.actions.onUiSound();
+      } else if (!this.settingsScreen.hidden) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.closeSettings();
+      } else if (!this.controlsPanel.hidden) {
+        e.preventDefault();
         e.stopPropagation();
         this.closeControls();
         this.btnControls.focus();
       }
     }, true);
+    window.addEventListener('resize', () => this.refreshTutorialRing());
+    window.addEventListener('orientationchange', () => window.setTimeout(() => this.refreshTutorialRing(), 150));
   }
 
+  private bindSettings(): void {
+    const ranges: Array<[string, string, keyof Settings, (v: number) => string]> = [
+      ['set-sens-x', 'set-sens-x-val', 'sensitivityX', (v) => v.toFixed(2)],
+      ['set-sens-y', 'set-sens-y-val', 'sensitivityY', (v) => v.toFixed(2)],
+      ['set-vol-master', 'set-vol-master-val', 'masterVolume', (v) => formatPct(v)],
+      ['set-vol-music', 'set-vol-music-val', 'musicVolume', (v) => formatPct(v)],
+      ['set-vol-sfx', 'set-vol-sfx-val', 'sfxVolume', (v) => formatPct(v)],
+      ['set-ch-size', 'set-ch-size-val', 'crosshairSize', (v) => `${v.toFixed(2)}×`],
+      ['set-ch-opacity', 'set-ch-opacity-val', 'crosshairOpacity', (v) => formatPct(v)],
+    ];
+    for (const [id, outId, key, fmt] of ranges) {
+      const input = $<HTMLInputElement>(id);
+      const out = $<HTMLOutputElement>(outId);
+      input.addEventListener('input', () => {
+        const v = parseFloat(input.value);
+        if (!Number.isFinite(v)) return;
+        out.textContent = fmt(v);
+        this.actions.onSetting(key, v as Settings[typeof key]);
+      });
+    }
+
+    for (const id of Object.keys(TOGGLE_KEYS) as ToggleId[]) {
+      const key = TOGGLE_KEYS[id];
+      $(id).addEventListener('click', (e) => {
+        e.preventDefault();
+        (e.currentTarget as HTMLElement).blur();
+        const next = !this.settings[key];
+        this.actions.onSetting(key, next);
+      });
+    }
+
+    for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>('#quality-options .chip-option'))) {
+      btn.addEventListener('click', () => {
+        const q = btn.dataset.quality as QualityMode;
+        if (q) this.actions.onSetting('quality', q);
+      });
+    }
+    for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>('#crosshair-shapes .chip-option'))) {
+      btn.addEventListener('click', () => {
+        const s = btn.dataset.shape as CrosshairShape;
+        if (s) this.actions.onSetting('crosshairShape', s);
+      });
+    }
+    for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>('#crosshair-colors .swatch[data-color]'))) {
+      btn.addEventListener('click', () => {
+        const c = btn.dataset.color;
+        if (c) this.actions.onSetting('crosshairColor', c);
+      });
+    }
+    const colorInput = $<HTMLInputElement>('set-ch-color');
+    colorInput.addEventListener('input', () => {
+      this.actions.onSetting('crosshairColor', colorInput.value.toLowerCase());
+    });
+  }
+
+  // ============================================================ modals
   private openControls(): void {
     this.controlsPanel.hidden = false;
     this.btnControls.setAttribute('aria-expanded', 'true');
@@ -239,12 +376,41 @@ export class UI {
     return !this.controlsPanel.hidden;
   }
 
+  get settingsOpen(): boolean {
+    return !this.settingsScreen.hidden;
+  }
+
+  get modalOpen(): boolean {
+    return !this.settingsScreen.hidden || !this.controlsPanel.hidden || this.layout.isOpen;
+  }
+
+  openSettings(): void {
+    if (this.controlsPanel.hidden === false) this.closeControls();
+    this.settingsScreen.hidden = false;
+    document.body.classList.add('is-settings-open');
+    this.syncSettings(this.settings);
+    window.setTimeout(() => $('btn-settings-close').focus({ preventScroll: true }), 30);
+  }
+
+  closeSettings(): void {
+    if (this.settingsScreen.hidden) return;
+    this.settingsScreen.hidden = true;
+    document.body.classList.remove('is-settings-open');
+    this.blurActive();
+  }
+
+  openLayoutEditor(): void {
+    if (!this.controlsPanel.hidden) this.closeControls();
+    this.actions.onLayoutOpen();
+    this.layout.open();
+  }
+
   blurActive(): void {
     const active = document.activeElement as HTMLElement | null;
     if (active && typeof active.blur === 'function') active.blur();
   }
 
-  // ------------------------------------------------------------ loading
+  // ============================================================ loading
   setLoading(progress: number, label?: string): void {
     const p = Math.max(0, Math.min(1, progress));
     const pct = Math.round(p * 100);
@@ -253,11 +419,11 @@ export class UI {
     if (label) this.loadingLabel.textContent = label;
     const tips = [
       'Suggerimento: colpisci il nucleo luminoso per infliggere danni critici.',
-      'Suggerimento: lo Scatto ti rende invulnerabile per un istante. Usalo bene.',
+      'Suggerimento: puoi ruotare la visuale mentre tieni premuto FUOCO: prova con mouse o secondo dito.',
       'Suggerimento: lo Shotgun si rigenera col tempo. Sfoggalo a distanza ravvicinata.',
-      'Suggerimento: lo Sniper trapassa i nemici allineati. Mira al nucleo con il tasto destro.',
-      'Suggerimento: i COLOSSI annunciano lo schianto con un cerchio infuocato: scatta via.',
+      'Suggerimento: lo Sniper trapassa i nemici allineati. Mira al nucleo con il tasto destro o MIRA.',
       'Suggerimento: ogni livello è generato proceduralmente. I progressi vengono salvati da soli.',
+      'Suggerimento: da Impostazioni puoi cambiare mirino, sensibilità, inversione asse e layout HUD.',
     ];
     this.loadingTip.textContent = tips[Math.floor(Math.random() * tips.length)];
   }
@@ -267,18 +433,58 @@ export class UI {
     window.setTimeout(() => { this.loading.hidden = true; }, 620);
   }
 
-  // ------------------------------------------------------------ settings / records / campaign
+  // ============================================================ settings / records / campaign
   syncSettings(settings: Settings): void {
-    const q = QUALITY_LABEL[settings.quality];
-    for (const id of ['btn-quality', 'btn-quality-pause']) {
-      $(id).innerHTML = `QUALITÀ <b>${q}</b>`;
+    this.settings = { ...settings };
+    const setRange = (id: string, outId: string, v: number, fmt: (n: number) => string) => {
+      const input = $<HTMLInputElement>(id);
+      input.value = String(v);
+      $(outId).textContent = fmt(v);
+    };
+    setRange('set-sens-x', 'set-sens-x-val', settings.sensitivityX, (v) => v.toFixed(2));
+    setRange('set-sens-y', 'set-sens-y-val', settings.sensitivityY, (v) => v.toFixed(2));
+    setRange('set-vol-master', 'set-vol-master-val', settings.masterVolume, formatPct);
+    setRange('set-vol-music', 'set-vol-music-val', settings.musicVolume, formatPct);
+    setRange('set-vol-sfx', 'set-vol-sfx-val', settings.sfxVolume, formatPct);
+    setRange('set-ch-size', 'set-ch-size-val', settings.crosshairSize, (v) => `${v.toFixed(2)}×`);
+    setRange('set-ch-opacity', 'set-ch-opacity-val', settings.crosshairOpacity, formatPct);
+    for (const id of Object.keys(TOGGLE_KEYS) as ToggleId[]) {
+      const key = TOGGLE_KEYS[id];
+      const btn = $(id);
+      const on = !!settings[key];
+      btn.classList.toggle('is-on', on);
+      btn.setAttribute('aria-checked', String(on));
     }
-    const audio = settings.muted ? 'OFF' : 'ON';
-    $('btn-audio').innerHTML = `AUDIO <b>${audio}</b>`;
-    $('btn-audio-pause').innerHTML = `AUDIO <b>${audio}</b>`;
+    for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>('#quality-options .chip-option'))) {
+      const active = btn.dataset.quality === settings.quality;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+      if (active) btn.dataset.label = QUALITY_LABEL[settings.quality];
+    }
     document.body.classList.toggle('is-muted', settings.muted);
-    this.sensitivity.value = String(settings.sensitivity);
-    this.sensitivityValue.textContent = settings.sensitivity.toFixed(2);
+    this.applyCrosshair(settings);
+  }
+
+  /** Applies crosshair customization to the live HUD and the settings preview. */
+  applyCrosshair(settings: Settings): void {
+    for (const el of [this.hudCrosshair, this.chPreview]) {
+      el.classList.remove('shape-cross', 'shape-dot', 'shape-circle', 'shape-chevron');
+      el.classList.add(`shape-${settings.crosshairShape}`);
+      el.style.setProperty('--ch-color', settings.crosshairColor);
+      el.style.setProperty('--ch-size', String(settings.crosshairSize));
+      el.style.setProperty('--ch-opacity', String(settings.crosshairOpacity));
+    }
+    for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>('#crosshair-shapes .chip-option'))) {
+      const active = btn.dataset.shape === settings.crosshairShape;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    }
+    for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>('#crosshair-colors .swatch[data-color]'))) {
+      const active = (btn.dataset.color || '').toLowerCase() === settings.crosshairColor.toLowerCase();
+      btn.classList.toggle('is-active', active);
+    }
+    const colorInput = $<HTMLInputElement>('set-ch-color');
+    if (colorInput.value.toLowerCase() !== settings.crosshairColor.toLowerCase()) colorInput.value = settings.crosshairColor;
   }
 
   syncRecords(records: Records): void {
@@ -317,13 +523,22 @@ export class UI {
     document.body.classList.toggle('is-pseudo-fullscreen', active && pseudo);
   }
 
-  // ------------------------------------------------------------ screens
+  setOffline(offline: boolean): void {
+    this.netBanner.hidden = !offline;
+    this.netStatus.hidden = !offline;
+  }
+
+  // ============================================================ screens
   private hideOverlays(): void {
     this.pause.hidden = true;
     this.gameover.hidden = true;
     this.levelComplete.hidden = true;
     this.controlsPanel.hidden = true;
     this.btnControls.setAttribute('aria-expanded', 'false');
+    this.settingsScreen.hidden = true;
+    document.body.classList.remove('is-settings-open');
+    if (this.layout.isOpen) this.layout.close();
+    this.hideTutorial();
   }
 
   /** Re-enables the in-play flags (scroll/zoom lock, HUD states) when resuming from pause. */
@@ -341,6 +556,16 @@ export class UI {
     this.toast.classList.remove('is-visible');
   }
 
+  /** Curated quick fade used between menu / levels / retry. Non-blocking (pointer-events: none). */
+  playTransition(label = ''): void {
+    this.transitionLabel.textContent = label;
+    this.transitionVeil.classList.remove('is-active');
+    void this.transitionVeil.offsetWidth;
+    this.transitionVeil.classList.add('is-active');
+    window.clearTimeout(this.veilTimer);
+    this.veilTimer = window.setTimeout(() => this.transitionVeil.classList.remove('is-active'), 920);
+  }
+
   showMenu(): void {
     this.hideOverlays();
     this.hideToast();
@@ -352,6 +577,7 @@ export class UI {
     document.body.classList.remove('is-scoped');
     this.blurActive();
     this.setGameplayFx(0, false, false);
+    this.clearKillFeed();
   }
 
   showGameplay(): void {
@@ -376,10 +602,13 @@ export class UI {
     this.bossBar.hidden = true;
     this.hudObjective.hidden = true;
     document.body.classList.remove('is-scoped');
+    this.clearKillFeed();
+    this.layout.apply();
   }
 
   showPause(): void {
     this.pause.hidden = false;
+    this.tutorial.style.visibility = 'hidden';
     this.app.dataset.mode = 'paused';
     this.setPlayingFlags(false);
     window.setTimeout(() => $('btn-resume').focus({ preventScroll: true }), 30);
@@ -387,6 +616,10 @@ export class UI {
 
   hidePause(): void {
     this.pause.hidden = true;
+    this.tutorial.style.visibility = '';
+    this.settingsScreen.hidden = true;
+    document.body.classList.remove('is-settings-open');
+    if (this.layout.isOpen) this.layout.close();
     this.blurActive();
   }
 
@@ -403,8 +636,10 @@ export class UI {
     $('go-stage-label').textContent = data.stageLabel;
     $('go-stage-val').textContent = String(data.stageValue).padStart(2, '0');
     $('go-kills').textContent = formatScore(data.kills);
+    $('go-acc').textContent = formatPct(data.accuracy);
     $('go-crits').textContent = formatScore(data.crits);
     $('go-combo').textContent = `x${data.maxCombo}`;
+    $('go-time').textContent = formatTime(data.timeSeconds);
     $('gameover-sub').textContent = data.subtitle;
     const badge = $('go-record');
     badge.hidden = !data.badgeText;
@@ -428,6 +663,8 @@ export class UI {
     $('lc-bonus').textContent = `+${formatScore(data.bonus)}`;
     $('lc-total').textContent = formatScore(data.totalScore);
     $('lc-kills').textContent = formatScore(data.kills);
+    $('lc-acc').textContent = formatPct(data.accuracy);
+    $('lc-crits').textContent = `${formatScore(data.crits)} · x${data.maxCombo}`;
     $('lc-time').textContent = formatTime(data.timeSeconds);
     $('lc-badge').hidden = !data.isRecord;
     $('lc-next').textContent = `PROSSIMO SETTORE · ${data.nextThemeName} · LIVELLO ${String(data.nextLevel).padStart(2, '0')}`;
@@ -442,7 +679,60 @@ export class UI {
     this.cache.bannerKey = '';
   }
 
-  // ------------------------------------------------------------ HUD
+  // ============================================================ tutorial overlay
+  showTutorialStep(step: TutorialStepView, index: number, total: number): void {
+    this.tutorial.hidden = false;
+    $('tutorial-eyebrow').textContent = `TUTORIAL · ${index + 1}/${total}`;
+    $('tutorial-title').textContent = step.title;
+    $('tutorial-text').textContent = step.text;
+    const keys = $('tutorial-keys');
+    keys.innerHTML = '';
+    for (const k of step.keys) {
+      const kb = document.createElement('kbd');
+      kb.textContent = k;
+      keys.appendChild(kb);
+    }
+    const dots = $('tutorial-dots');
+    dots.innerHTML = '';
+    for (let i = 0; i < total; i++) {
+      const d = document.createElement('i');
+      d.className = i < index ? 'is-done' : i === index ? 'is-current' : '';
+      dots.appendChild(d);
+    }
+    this.tutorialTarget = step.target ?? null;
+    this.refreshTutorialRing();
+  }
+
+  refreshTutorialRing(): void {
+    if (this.tutorial.hidden || !this.tutorialTarget) {
+      this.tutorialRing.classList.remove('is-visible');
+      return;
+    }
+    const el = document.querySelector(this.tutorialTarget);
+    if (!el) {
+      this.tutorialRing.classList.remove('is-visible');
+      return;
+    }
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) {
+      this.tutorialRing.classList.remove('is-visible');
+      return;
+    }
+    const pad = 10;
+    this.tutorialRing.style.left = `${r.left - pad}px`;
+    this.tutorialRing.style.top = `${r.top - pad}px`;
+    this.tutorialRing.style.width = `${r.width + pad * 2}px`;
+    this.tutorialRing.style.height = `${r.height + pad * 2}px`;
+    this.tutorialRing.classList.add('is-visible');
+  }
+
+  hideTutorial(): void {
+    this.tutorial.hidden = true;
+    this.tutorialTarget = null;
+    this.tutorialRing.classList.remove('is-visible');
+  }
+
+  // ============================================================ HUD
   setWave(wave: number, remaining: number, total: number, isBoss: boolean, stageLabel = 'ONDATA'): void {
     const defeat = total > 0 ? Math.max(0, Math.min(1, 1 - remaining / total)) : 1;
     const key = `${stageLabel}|${wave}|${remaining}|${total}|${isBoss ? 1 : 0}`;
@@ -543,7 +833,6 @@ export class UI {
       this.hudAmmoMax.textContent = String(state.magazine);
       this.hudWeaponStatus.textContent = state.status;
       this.hudWeapon.style.setProperty('--w-accent', state.accent);
-      this.hud.style.setProperty('--ch-color', state.accent);
       this.touchSwitchLabel.textContent = state.otherLabel;
       for (const tab of this.weaponTabs) {
         tab.classList.toggle('is-active', tab.dataset.weapon === state.id);
@@ -594,10 +883,64 @@ export class UI {
   }
 
   hitMarker(kind: 'hit' | 'crit' | 'kill'): void {
+    if (!this.settings.hitMarkers) return;
     const el = this.hitmarker;
     el.classList.remove('is-hit', 'is-crit', 'is-kill');
     void el.offsetWidth;
     el.classList.add(kind === 'kill' ? 'is-kill' : kind === 'crit' ? 'is-crit' : 'is-hit');
+  }
+
+  /** Floating damage number at viewport coordinates. */
+  damageNumber(x: number, y: number, amount: number, kind: 'normal' | 'crit' | 'kill' = 'normal'): void {
+    if (!this.settings.damageNumbers) return;
+    const value = Math.round(amount);
+    if (value <= 0) return;
+    if (this.damageLayer.childElementCount > 28) this.damageLayer.firstElementChild?.remove();
+    const el = document.createElement('span');
+    el.className = `dmg-num${kind === 'crit' ? ' is-crit' : kind === 'kill' ? ' is-kill' : ''}`;
+    el.textContent = String(value);
+    el.style.left = `${x.toFixed(1)}px`;
+    el.style.top = `${y.toFixed(1)}px`;
+    el.style.setProperty('--dx', `${Math.round((Math.random() - 0.5) * 38)}px`);
+    this.damageLayer.appendChild(el);
+    window.setTimeout(() => el.remove(), 760);
+  }
+
+  addKillFeed(entry: KillFeedEntry): void {
+    if (!this.settings.killFeed) return;
+    const row = document.createElement('div');
+    row.className = `kill-item${entry.crit ? ' is-crit' : ''}${entry.boss ? ' is-boss' : ''}`;
+    const weapon = document.createElement('b');
+    weapon.textContent = entry.weapon;
+    const arrow = document.createElement('i');
+    arrow.textContent = '▸';
+    const enemy = document.createElement('span');
+    enemy.textContent = entry.enemy;
+    const score = document.createElement('strong');
+    score.textContent = `+${formatScore(entry.score)}`;
+    row.append(weapon, arrow, enemy);
+    if (entry.crit) {
+      const em = document.createElement('em');
+      em.textContent = 'CRIT';
+      row.append(em);
+    }
+    if (entry.combo > 1) {
+      const combo = document.createElement('u');
+      combo.textContent = `×${entry.combo}`;
+      row.append(combo);
+    }
+    row.append(score);
+    this.killFeed.prepend(row);
+    while (this.killFeed.childElementCount > 5) this.killFeed.lastElementChild?.remove();
+    window.setTimeout(() => {
+      row.classList.add('is-out');
+      window.setTimeout(() => row.remove(), 260);
+    }, 3600);
+  }
+
+  clearKillFeed(): void {
+    this.killFeed.innerHTML = '';
+    this.damageLayer.innerHTML = '';
   }
 
   scorePop(text: string, kind: 'score' | 'crit' | 'pickup' = 'score'): void {
@@ -632,7 +975,7 @@ export class UI {
     }, duration);
   }
 
-  // ------------------------------------------------------------ fx
+  // ============================================================ fx
   setGameplayFx(damageFlash: number, dashActive: boolean, lowHealth: boolean): void {
     this.damageVignette.style.opacity = String(Math.max(0, Math.min(1, damageFlash)));
     this.dashVignette.classList.toggle('is-active', dashActive);
@@ -664,5 +1007,11 @@ export class UI {
       this.hudDashKey.hidden = true;
       this.quickhints.hidden = true;
     }
+  }
+
+  /** Keeps the active layout pinned inside the safe area on resize / rotation. */
+  handleResize(): void {
+    this.layout.apply();
+    this.refreshTutorialRing();
   }
 }

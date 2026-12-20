@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
-  EMPTY_RECORDS_DATA, createEmptyCampaign, loadCampaign, loadRecords, loadSettings, nextQuality,
-  resetCampaign, saveCampaign, saveRecords, saveSettings,
+  EMPTY_RECORDS_DATA, createEmptyCampaign, loadCampaign, loadLayout, loadRecords, loadSettings, nextQuality,
+  resetCampaign, resetStoredLayout, saveCampaign, saveLayout, saveRecords, saveSettings,
 } from '../src/game/storage';
 import { DEFAULT_SETTINGS, STORAGE_KEYS, WEAPONS, WEAPON_ORDER } from '../src/game/config';
 import { levelClearBonus, waveClearBonus } from '../src/game/balance';
 import { getTheme } from '../src/game/level/themes';
+import {
+  CONTROL_GEOMETRY, LAYOUT_PRESETS, TOUCH_CONTROL_IDS, applyPreset, controlSize, createLayout, sanitizeLayout,
+} from '../src/game/layout';
 
 function memoryStorage(): Storage {
   const map = new Map<string, string>();
@@ -26,10 +29,62 @@ describe('settings persistence', () => {
     expect(loadRecords(s)).toEqual(EMPTY_RECORDS_DATA);
   });
 
-  it('roundtrips settings and clamps sensitivity', () => {
+  it('roundtrips settings and clamps every numeric field', () => {
     const s = memoryStorage();
-    saveSettings({ quality: 'medium', muted: true, sensitivity: 5 }, s);
-    expect(loadSettings(s)).toEqual({ quality: 'medium', muted: true, sensitivity: 2 });
+    const custom = {
+      ...DEFAULT_SETTINGS,
+      quality: 'ultra' as const,
+      muted: true,
+      masterVolume: 0.6,
+      musicVolume: 0.4,
+      sfxVolume: 0.8,
+      sensitivityX: 1.6,
+      sensitivityY: 0.75,
+      acceleration: true,
+      invertY: true,
+      crosshairShape: 'chevron' as const,
+      crosshairColor: '#6FE9FF',
+      crosshairSize: 1.4,
+      crosshairOpacity: 0.8,
+      hitMarkers: false,
+      damageNumbers: false,
+      killFeed: false,
+      haptics: false,
+      tutorialDone: true,
+      showFps: true,
+    };
+    saveSettings(custom, s);
+    expect(loadSettings(s)).toEqual({ ...custom, crosshairColor: '#6fe9ff' });
+    s.setItem(STORAGE_KEYS.settings, JSON.stringify({
+      quality: 'insane', masterVolume: 4, musicVolume: -2, sfxVolume: 'x',
+      sensitivityX: 99, sensitivityY: 0.01, crosshairShape: 'triangle', crosshairColor: 'red',
+      crosshairSize: 9, crosshairOpacity: 0, haptics: 'yes',
+    }));
+    const clamped = loadSettings(s);
+    expect(clamped.quality).toBe('auto');
+    expect(clamped.masterVolume).toBe(1);
+    expect(clamped.musicVolume).toBe(0);
+    expect(clamped.sfxVolume).toBe(DEFAULT_SETTINGS.sfxVolume);
+    expect(clamped.sensitivityX).toBe(3);
+    expect(clamped.sensitivityY).toBe(0.2);
+    expect(clamped.crosshairShape).toBe('cross');
+    expect(clamped.crosshairColor).toBe(DEFAULT_SETTINGS.crosshairColor);
+    expect(clamped.crosshairSize).toBe(1.8);
+    expect(clamped.crosshairOpacity).toBe(0.25);
+    expect(clamped.haptics).toBe(true);
+  });
+
+  it('migrates legacy v1 settings into per-axis sensitivity', () => {
+    const s = memoryStorage();
+    s.setItem(STORAGE_KEYS.legacySettings, JSON.stringify({ quality: 'low', muted: true, sensitivity: 1.5 }));
+    const migrated = loadSettings(s);
+    expect(migrated.quality).toBe('low');
+    expect(migrated.muted).toBe(true);
+    expect(migrated.sensitivityX).toBe(1.5);
+    expect(migrated.sensitivityY).toBe(1.5);
+    expect(migrated.tutorialDone).toBe(false);
+    // Written back under the new key.
+    expect(s.getItem(STORAGE_KEYS.settings)).toContain('"version":2');
   });
 
   it('sanitizes corrupted stored payloads', () => {
@@ -46,11 +101,100 @@ describe('settings persistence', () => {
     expect(loadRecords(s)).toEqual({ highScore: 12345, bestWave: 7, totalKills: 88, runs: 4 });
   });
 
-  it('cycles through quality modes', () => {
-    expect(nextQuality('auto')).toBe('high');
-    expect(nextQuality('high')).toBe('medium');
-    expect(nextQuality('medium')).toBe('low');
-    expect(nextQuality('low')).toBe('auto');
+  it('cycles through all five quality modes including ultra', () => {
+    expect(nextQuality('auto')).toBe('low');
+    expect(nextQuality('low')).toBe('medium');
+    expect(nextQuality('medium')).toBe('high');
+    expect(nextQuality('high')).toBe('ultra');
+    expect(nextQuality('ultra')).toBe('auto');
+  });
+});
+
+describe('touch layout persistence & presets', () => {
+  it('defaults to the Default preset with every control present and valid', () => {
+    const s = memoryStorage();
+    const layout = loadLayout(s);
+    expect(layout.preset).toBe('default');
+    expect(Object.keys(layout.items).sort()).toEqual([...TOUCH_CONTROL_IDS].sort());
+    for (const id of TOUCH_CONTROL_IDS) {
+      const it = layout.items[id];
+      expect(it.x).toBeGreaterThanOrEqual(0);
+      expect(it.x).toBeLessThanOrEqual(1);
+      expect(it.y).toBeGreaterThanOrEqual(0);
+      expect(it.y).toBeLessThanOrEqual(1);
+      expect(it.scale).toBeGreaterThanOrEqual(0.6);
+      expect(it.opacity).toBeGreaterThanOrEqual(0.25);
+    }
+    expect(TOUCH_CONTROL_IDS).toEqual(['fire', 'aim', 'dash', 'switch', 'jump', 'reload', 'stick']);
+  });
+
+  it('roundtrips custom layouts and persists presets independently', () => {
+    const s = memoryStorage();
+    const layout = createLayout('claw');
+    layout.items.fire.x = 0.5;
+    layout.items.fire.y = 0.42;
+    layout.items.fire.scale = 1.25;
+    layout.items.fire.opacity = 0.7;
+    layout.items.jump.hidden = true;
+    layout.preset = 'custom';
+    expect(saveLayout(layout, s)).toBe(true);
+    const loaded = loadLayout(s);
+    expect(loaded).toEqual(layout);
+    expect(loaded.items.fire).toEqual({ x: 0.5, y: 0.42, scale: 1.25, opacity: 0.7, hidden: false });
+    expect(loaded.items.jump.hidden).toBe(true);
+    const reset = resetStoredLayout(s);
+    expect(reset.preset).toBe('default');
+    expect(reset.items).toEqual(LAYOUT_PRESETS.default);
+    expect(loadLayout(s)).toEqual(reset);
+  });
+
+  it('sanitizes corrupted layout payloads and out-of-range values', () => {
+    const s = memoryStorage();
+    s.setItem(STORAGE_KEYS.layout, '{oops');
+    expect(loadLayout(s)).toEqual(createLayout('default'));
+    s.setItem(STORAGE_KEYS.layout, JSON.stringify({
+      preset: 'weird',
+      items: {
+        fire: { x: 3, y: -1, scale: 9, opacity: 0, hidden: 'no' },
+        aim: { x: 'a', y: 0.4, scale: 0.2, opacity: 2, hidden: true },
+        ghost: { x: 0.5, y: 0.5 },
+      },
+    }));
+    const loaded = loadLayout(s);
+    expect(loaded.preset).toBe('custom');
+    expect(loaded.items.fire).toEqual({ x: 1, y: 0, scale: 1.6, opacity: 0.25, hidden: false });
+    expect(loaded.items.aim.x).toBe(LAYOUT_PRESETS.default.aim.x);
+    expect(loaded.items.aim.y).toBe(0.4);
+    expect(loaded.items.aim.scale).toBe(0.6);
+    expect(loaded.items.aim.opacity).toBe(1);
+    expect(loaded.items.aim.hidden).toBe(true);
+    expect(Object.keys(loaded.items).sort()).toEqual([...TOUCH_CONTROL_IDS].sort());
+    expect(sanitizeLayout(null)).toEqual(createLayout('default'));
+  });
+
+  it('applies presets distinctly (Claw, Minimal hides secondary buttons)', () => {
+    const layout = createLayout('default');
+    const defaultFire = { ...layout.items.fire };
+    applyPreset(layout, 'claw');
+    expect(layout.preset).toBe('claw');
+    expect(layout.items.fire).not.toEqual(defaultFire);
+    applyPreset(layout, 'minimal');
+    expect(layout.preset).toBe('minimal');
+    expect(layout.items.aim.hidden).toBe(true);
+    expect(layout.items.switch.hidden).toBe(true);
+    expect(layout.items.jump.hidden).toBe(true);
+    expect(layout.items.reload.hidden).toBe(true);
+    expect(layout.items.fire.hidden).toBe(false);
+    expect(layout.items.stick.hidden).toBe(false);
+  });
+
+  it('computes responsive control sizes clamped for small phones and tablets', () => {
+    const small = controlSize('fire', 568, 320, 1);
+    const large = controlSize('fire', 1180, 820, 1);
+    expect(small.h).toBeGreaterThanOrEqual(CONTROL_GEOMETRY.fire.min);
+    expect(large.h).toBeLessThanOrEqual(CONTROL_GEOMETRY.fire.max);
+    expect(controlSize('switch', 915, 412, 1).w).toBeGreaterThan(controlSize('switch', 915, 412, 1).h);
+    expect(controlSize('fire', 915, 412, 1.5).h).toBeCloseTo(controlSize('fire', 915, 412, 1).h * 1.5, 5);
   });
 });
 

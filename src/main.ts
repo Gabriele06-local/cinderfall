@@ -21,9 +21,14 @@ const ui = new UI(
     onMenu: () => game?.enterMenu(),
     onPause: () => game?.pause(),
     onToggleAudio: () => game?.toggleAudio(),
-    onCycleQuality: () => game?.cycleQuality(),
     onFullscreen: () => game?.toggleFullscreen(),
-    onSensitivity: (v: number) => game?.setSensitivity(v),
+    onSetting: (key, value) => game?.setSetting(key, value),
+    onResetSettings: () => game?.resetSettings(),
+    onTutorialStart: () => game?.startTutorial('menu'),
+    onTutorialSkip: () => game?.skipTutorial(),
+    onLayoutOpen: () => game?.onLayoutOpen(),
+    onLayoutClose: () => game?.onLayoutClose(),
+    onUiSound: () => game?.uiSound(),
   },
   isTouch,
 );
@@ -37,6 +42,7 @@ async function boot(): Promise<void> {
     // Debug / QA hooks (not used by regular gameplay).
     (window as unknown as Record<string, unknown>).__cinderfall = {
       game: instance,
+      ui,
       start: () => instance.startArena(),
       campaign: () => instance.startCampaign(),
       arena: () => instance.startArena(),
@@ -53,6 +59,8 @@ async function boot(): Promise<void> {
       teleport: (x: number, z: number) => instance.debugTeleport(x, z),
       cycleQuality: () => instance.debugCycleQuality(),
       fullscreen: () => instance.toggleFullscreen(),
+      tutorial: (returnTo: 'campaign' | 'menu' = 'menu') => instance.startTutorial(returnTo),
+      skipTutorial: () => instance.skipTutorial(),
     };
 
     ui.syncSettings(instance.settings);

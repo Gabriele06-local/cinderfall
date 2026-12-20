@@ -1,12 +1,31 @@
 export type EnemyKind = 'stalker' | 'warden' | 'colossus';
 export type WeaponId = 'assault' | 'shotgun' | 'sniper';
 export const WEAPON_ORDER: WeaponId[] = ['assault', 'shotgun', 'sniper'];
-export type QualityMode = 'auto' | 'high' | 'medium' | 'low';
+export type QualityMode = 'auto' | 'low' | 'medium' | 'high' | 'ultra';
+export type CrosshairShape = 'cross' | 'dot' | 'circle' | 'chevron';
 
 export interface Settings {
+  version: 2;
   quality: QualityMode;
   muted: boolean;
-  sensitivity: number;
+  masterVolume: number;
+  musicVolume: number;
+  sfxVolume: number;
+  sensitivityX: number;
+  sensitivityY: number;
+  /** Optional pointer acceleration curve. Off = raw linear response. */
+  acceleration: boolean;
+  invertY: boolean;
+  crosshairShape: CrosshairShape;
+  crosshairColor: string;
+  crosshairSize: number;
+  crosshairOpacity: number;
+  hitMarkers: boolean;
+  damageNumbers: boolean;
+  killFeed: boolean;
+  haptics: boolean;
+  tutorialDone: boolean;
+  showFps: boolean;
 }
 
 export interface WeaponConfig {
@@ -299,15 +318,35 @@ export const WAVE = {
 };
 
 export const STORAGE_KEYS = {
-  settings: 'cinderfall.settings.v1',
+  settings: 'cinderfall.settings.v2',
   records: 'cinderfall.records.v1',
   campaign: 'cinderfall.campaign.v1',
+  layout: 'cinderfall.layout.v1',
+  /** Legacy settings key migrated automatically on first load. */
+  legacySettings: 'cinderfall.settings.v1',
 };
 
 export const DEFAULT_SETTINGS: Settings = {
+  version: 2,
   quality: 'auto',
   muted: false,
-  sensitivity: 1,
+  masterVolume: 1,
+  musicVolume: 1,
+  sfxVolume: 1,
+  sensitivityX: 1,
+  sensitivityY: 1,
+  acceleration: false,
+  invertY: false,
+  crosshairShape: 'cross',
+  crosshairColor: '#f0f9ff',
+  crosshairSize: 1,
+  crosshairOpacity: 1,
+  hitMarkers: true,
+  damageNumbers: true,
+  killFeed: true,
+  haptics: true,
+  tutorialDone: false,
+  showFps: false,
 };
 
 export interface Records {

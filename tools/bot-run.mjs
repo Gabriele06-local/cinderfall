@@ -32,6 +32,7 @@ await page.evaluate((mode) => {
     window.__cinderfall.arena();
   } else {
     localStorage.removeItem('cinderfall.campaign.v1');
+    g.setSetting('tutorialDone', true);
     window.__cinderfall.campaign();
   }
 }, MODE);

@@ -53,7 +53,8 @@
             </span>
             <span class="brand-mark__text">CINDERFALL</span>
           </div>
-          <span class="menu-top__tag">ARENA PROTOCOL <b>// 01</b></span>
+          <span class="net-status" id="net-status" hidden>● OFFLINE</span>
+          <span class="menu-top__tag">ARENA PROTOCOL <b>// 02</b></span>
         </header>
 
         <div class="menu-layout">
@@ -122,11 +123,11 @@
         <footer class="menu-footer">
           <div class="menu-settings">
             <button id="btn-controls" class="chip-btn" type="button" aria-expanded="false" aria-controls="controls-panel">COMANDI</button>
-            <button id="btn-quality" class="chip-btn" type="button">QUALITÀ <b>AUTO</b></button>
-            <button id="btn-audio" class="chip-btn" type="button">AUDIO <b>ON</b></button>
+            <button id="btn-settings" class="chip-btn chip-btn--accent" type="button">IMPOSTAZIONI</button>
+            <button id="btn-tutorial" class="chip-btn" type="button">TUTORIAL</button>
             <button id="btn-fullscreen" class="chip-btn" type="button"><span id="btn-fullscreen-label">SCHERMO INTERO</span></button>
           </div>
-          <span class="menu-version">BUILD 2.0 · CAMPAGNA PROCEDURALE · THREE.JS · BLENDER</span>
+          <span class="menu-version">BUILD 2.1 · FPS PROCEDURALE · THREE.JS · BLENDER</span>
         </footer>
 
         <!-- Controls panel -->
@@ -158,17 +159,15 @@
             <div class="control-item"><div class="keys"><kbd>FUOCO</kbd></div><span>Spara (tieni premuto)</span></div>
             <div class="control-item"><div class="keys"><kbd>MIRA</kbd></div><span>Mira precisa / cecchino</span></div>
             <div class="control-item"><div class="keys"><kbd>SCATTO</kbd></div><span>Scatto evasivo</span></div>
+            <div class="control-item"><div class="keys"><kbd>SALTO</kbd></div><span>Salto</span></div>
+            <div class="control-item"><div class="keys"><kbd>RICARICA</kbd></div><span>Ricarica arma</span></div>
             <div class="control-item"><div class="keys"><kbd>ARMA</kbd></div><span>Assault → Shotgun → Sniper</span></div>
             <div class="control-item"><div class="keys"><kbd>⛶</kbd></div><span>Fullscreen on/off (in alto a dx)</span></div>
           </div>
           <div class="controls-tips">
             <div class="tip"><b>01 · MIRA AL NUCLEO</b><span>I punti luminosi sono punti deboli: danni critici e punteggio maggiorato.</span></div>
             <div class="tip"><b>02 · TRE ARMI, TRE STILI</b><span>Assault è affidabile, Shotgun domina da vicino, Sniper trapassa i nemici allineati.</span></div>
-            <div class="tip"><b>03 · SCATTA ATTRAVERSO</b><span>Durante lo scatto sei invulnerabile: usa il tempismo contro proiettili e schianti.</span></div>
-          </div>
-          <div class="controls-sensitivity">
-            <label for="sensitivity">Sensibilità di mira <output id="sensitivity-value">1.00</output></label>
-            <input id="sensitivity" type="range" min="0.4" max="2" step="0.05" value="1" />
+            <div class="tip"><b>03 · HUD SU MISURA</b><span>Da Impostazioni puoi spostare, ridimensionare o nascondere ogni controllo touch e cambiare mirino.</span></div>
           </div>
         </div>
       </section>
@@ -269,17 +268,22 @@
           </div>
         </div>
 
-        <div class="hud-crosshair" id="hud-crosshair" aria-hidden="true">
+        <div class="hud-crosshair shape-cross" id="hud-crosshair" aria-hidden="true">
           <div class="crosshair-lines">
             <i class="ch ch--t"></i><i class="ch ch--r"></i><i class="ch ch--b"></i><i class="ch ch--l"></i>
+            <i class="chev chev--t"></i><i class="chev chev--r"></i><i class="chev chev--b"></i><i class="chev chev--l"></i>
+            <span class="ch-ring"></span>
             <span class="ch-dot"></span>
           </div>
-          <div class="hitmarker" id="hitmarker"><i></i><i></i><i></i><i></i></div>
+          <div class="hitmarker" id="hitmarker"><i></i><i></i><i></i><i></i><span class="hit-ring"></span></div>
           <div class="reload-ring" id="reload-ring">
             <svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="18" class="rr-bg"/><circle cx="22" cy="22" r="18" class="rr-fg" id="reload-ring-fg"/></svg>
           </div>
         </div>
         <div id="reload-label" class="reload-label" hidden>RICARICA</div>
+
+        <div id="kill-feed" class="kill-feed" aria-live="polite"></div>
+        <div id="damage-layer" class="damage-layer" aria-hidden="true"></div>
 
         <div id="wave-banner" class="wave-banner" hidden>
           <div class="wave-banner__line"></div>
@@ -293,10 +297,10 @@
         <div id="fps-meter" class="fps-meter" hidden>60 FPS</div>
       </div>
 
-      <!-- TOUCH CONTROLS -->
+      <!-- TOUCH CONTROLS (positions/sizes are driven by the customizable layout controller) -->
       <div id="touch-controls" hidden>
         <div id="look-zone"></div>
-        <div id="stick-zone">
+        <div id="stick-zone" data-control="stick">
           <div id="stick-base">
             <span class="stick-ring"></span>
             <div id="stick-knob">
@@ -305,22 +309,32 @@
           </div>
         </div>
         <div class="touch-buttons">
-          <button id="btn-touch-dash" class="touch-btn touch-btn--dash" type="button" aria-label="Scatto">
+          <button id="btn-touch-dash" class="touch-btn touch-btn--dash" data-control="dash" type="button" aria-label="Scatto">
             <span class="touch-btn__ring"></span>
             <svg viewBox="0 0 24 24"><path d="M13.5 3 5 13.5h5L9.5 21 19 10h-5.5z" fill="currentColor"/></svg>
             <span>SCATTO</span>
           </button>
-          <button id="btn-touch-aim" class="touch-btn touch-btn--aim" type="button" aria-label="Mira precisa">
+          <button id="btn-touch-aim" class="touch-btn touch-btn--aim" data-control="aim" type="button" aria-label="Mira precisa">
             <span class="touch-btn__ring"></span>
             <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="2.2" fill="currentColor"/><path d="M12 2v3.2M12 18.8V22M2 12h3.2M18.8 12H22" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
             <span>MIRA</span>
           </button>
-          <button id="btn-touch-switch" class="touch-btn touch-btn--switch" type="button" aria-label="Cambia arma">
+          <button id="btn-touch-switch" class="touch-btn touch-btn--switch" data-control="switch" type="button" aria-label="Cambia arma">
             <span class="touch-btn__ring"></span>
             <svg viewBox="0 0 24 24"><path d="M4 8h13l-3-3m6 11H7l3 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
             <span id="touch-switch-label">SHOTGUN</span>
           </button>
-          <button id="btn-touch-fire" class="touch-btn touch-btn--fire" type="button" aria-label="Spara">
+          <button id="btn-touch-jump" class="touch-btn touch-btn--jump" data-control="jump" type="button" aria-label="Salto">
+            <span class="touch-btn__ring"></span>
+            <svg viewBox="0 0 24 24"><path d="M12 19V5m0 0-6 6m6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span>SALTO</span>
+          </button>
+          <button id="btn-touch-reload" class="touch-btn touch-btn--reload" data-control="reload" type="button" aria-label="Ricarica">
+            <span class="touch-btn__ring"></span>
+            <svg viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2.05-4.95M19 4v4h-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span>RICARICA</span>
+          </button>
+          <button id="btn-touch-fire" class="touch-btn touch-btn--fire" data-control="fire" type="button" aria-label="Spara">
             <span class="touch-btn__ring"></span>
             <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="2.4" fill="currentColor"/><path d="M12 1.5v4M12 18.5v4M1.5 12h4M18.5 12h4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
             <span>FUOCO</span>
@@ -334,15 +348,18 @@
           <div class="eyebrow"><span class="pulse-dot pulse-dot--amber"></span> SESSIONE IN ATTESA</div>
           <h2>PAUSA</h2>
           <p class="panel__sub">L'arena trattiene il respiro.</p>
-          <div class="panel-actions">
+          <div class="panel-actions panel-actions--row">
             <button id="btn-resume" class="btn btn--primary btn--lg" type="button"><span class="btn__label">RIPRENDI</span><span class="btn__meta"><kbd>ESC</kbd></span></button>
             <button id="btn-restart-pause" class="btn btn--ghost btn--lg" type="button"><span class="btn__label">RICOMINCIA</span></button>
-            <button id="btn-menu-pause" class="btn btn--ghost btn--lg" type="button"><span class="btn__label">MENU</span></button>
+          </div>
+          <div class="panel-actions panel-actions--row panel-actions--compact">
+            <button id="btn-settings-pause" class="btn btn--ghost btn--sm" type="button"><span class="btn__label">IMPOSTAZIONI</span></button>
+            <button id="btn-layout-pause" class="btn btn--ghost btn--sm" type="button"><span class="btn__label">HUD</span></button>
+            <button id="btn-menu-pause" class="btn btn--ghost btn--sm" type="button"><span class="btn__label">MENU</span></button>
           </div>
           <div class="panel-settings">
             <button id="btn-fullscreen-pause" class="chip-btn" type="button"><span class="btn-fullscreen-label">SCHERMO INTERO</span></button>
-            <button id="btn-quality-pause" class="chip-btn" type="button">QUALITÀ <b>AUTO</b></button>
-            <button id="btn-audio-pause" class="chip-btn" type="button">AUDIO <b>ON</b></button>
+            <span class="panel-hint" id="pause-hint">Pausa automatica con cambio scheda o sospensione</span>
           </div>
         </div>
       </section>
@@ -358,11 +375,13 @@
             <div class="gameover-score__value" id="go-score">0</div>
             <div id="go-record" class="record-badge" hidden>◆ NUOVO RECORD ◆</div>
           </div>
-          <div class="go-stats">
+          <div class="go-stats go-stats--six">
             <div><span id="go-stage-label">ONDATA</span><b id="go-stage-val">01</b></div>
             <div><span>ELIMINATI</span><b id="go-kills">0</b></div>
+            <div><span>PRECISIONE</span><b id="go-acc">0%</b></div>
             <div><span>COLPI CRITICI</span><b id="go-crits">0</b></div>
             <div><span>COMBO MAX</span><b id="go-combo">x1</b></div>
+            <div><span>TEMPO</span><b id="go-time">0:00</b></div>
           </div>
           <div class="panel-actions panel-actions--row">
             <button id="btn-retry" class="btn btn--primary btn--xl" type="button">
@@ -386,10 +405,12 @@
             <div class="levelcomplete-score__value" id="lc-score">0</div>
             <div id="lc-badge" class="record-badge" hidden>◆ NUOVO RECORD DI SETTORE ◆</div>
           </div>
-          <div class="go-stats lc-stats">
+          <div class="go-stats go-stats--six lc-stats">
             <div><span>BONUS SETTORE</span><b id="lc-bonus">+0</b></div>
             <div><span>TOTALE CAMPAGNA</span><b id="lc-total">0</b></div>
             <div><span>ELIMINATI</span><b id="lc-kills">0</b></div>
+            <div><span>PRECISIONE</span><b id="lc-acc">0%</b></div>
+            <div><span>CRITICI · COMBO</span><b id="lc-crits">0 · x1</b></div>
             <div><span>TEMPO</span><b id="lc-time">0:00</b></div>
           </div>
           <p class="levelcomplete-next" id="lc-next">PROSSIMO SETTORE · CRIPTA GLACIALE</p>
@@ -404,6 +425,186 @@
           <p class="levelcomplete-saved">PROGRESSI SALVATI AUTOMATICAMENTE</p>
         </div>
       </section>
+
+      <!-- SETTINGS -->
+      <section id="screen-settings" class="screen screen--overlay settings-screen" hidden>
+        <div class="settings-panel" id="settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+          <div class="settings-head">
+            <div>
+              <div class="eyebrow">CONFIGURAZIONE SISTEMA</div>
+              <h2 id="settings-title">IMPOSTAZIONI</h2>
+            </div>
+            <button id="btn-settings-close" class="icon-btn" type="button" aria-label="Chiudi impostazioni">
+              <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+            </button>
+          </div>
+          <div class="settings-body" id="settings-body">
+            <section class="settings-group">
+              <h3>Controlli</h3>
+              <div class="setting-row">
+                <label for="set-sens-x">Sensibilità orizzontale <output id="set-sens-x-val">1.00</output></label>
+                <input id="set-sens-x" type="range" min="0.2" max="3" step="0.05" value="1" />
+              </div>
+              <div class="setting-row">
+                <label for="set-sens-y">Sensibilità verticale <output id="set-sens-y-val">1.00</output></label>
+                <input id="set-sens-y" type="range" min="0.2" max="3" step="0.05" value="1" />
+              </div>
+              <div class="setting-row setting-row--toggle"><span>Accelerazione puntatore</span><button id="set-accel" class="toggle-switch" role="switch" aria-checked="false" type="button"><i></i></button></div>
+              <div class="setting-row setting-row--toggle"><span>Inverti asse Y</span><button id="set-inverty" class="toggle-switch" role="switch" aria-checked="false" type="button"><i></i></button></div>
+              <div class="setting-row setting-row--toggle"><span>Vibrazione aptica <small>mobile</small></span><button id="set-haptics" class="toggle-switch" role="switch" aria-checked="true" type="button"><i></i></button></div>
+              <div class="setting-actions">
+                <button id="btn-open-layout" class="btn btn--ghost btn--sm" type="button">PERSONALIZZA HUD</button>
+                <button id="btn-replay-tutorial" class="btn btn--ghost btn--sm" type="button">RIGIOCA TUTORIAL</button>
+              </div>
+            </section>
+
+            <section class="settings-group">
+              <h3>Grafica</h3>
+              <div class="chip-row" id="quality-options" role="group" aria-label="Qualità grafica">
+                <button class="chip-option" data-quality="auto" type="button">AUTO</button>
+                <button class="chip-option" data-quality="low" type="button">LOW</button>
+                <button class="chip-option" data-quality="medium" type="button">MEDIUM</button>
+                <button class="chip-option" data-quality="high" type="button">HIGH</button>
+                <button class="chip-option" data-quality="ultra" type="button">ULTRA</button>
+              </div>
+              <p class="setting-hint">AUTO adatta risoluzione e bloom in tempo reale. Gli altri preset forzano qualità, ombre e densità effetti.</p>
+              <div class="setting-row setting-row--toggle"><span>Mostra contatore FPS</span><button id="set-showfps" class="toggle-switch" role="switch" aria-checked="false" type="button"><i></i></button></div>
+            </section>
+
+            <section class="settings-group">
+              <h3>Audio</h3>
+              <div class="setting-row">
+                <label for="set-vol-master">Volume generale <output id="set-vol-master-val">100%</output></label>
+                <input id="set-vol-master" type="range" min="0" max="1" step="0.05" value="1" />
+              </div>
+              <div class="setting-row">
+                <label for="set-vol-music">Musica <output id="set-vol-music-val">100%</output></label>
+                <input id="set-vol-music" type="range" min="0" max="1" step="0.05" value="1" />
+              </div>
+              <div class="setting-row">
+                <label for="set-vol-sfx">Effetti <output id="set-vol-sfx-val">100%</output></label>
+                <input id="set-vol-sfx" type="range" min="0" max="1" step="0.05" value="1" />
+              </div>
+              <div class="setting-row setting-row--toggle"><span>Muto</span><button id="set-muted" class="toggle-switch" role="switch" aria-checked="false" type="button"><i></i></button></div>
+            </section>
+
+            <section class="settings-group settings-group--wide">
+              <h3>Mirino &amp; HUD</h3>
+              <div class="ch-settings-grid">
+                <div class="ch-preview-wrap">
+                  <div class="ch-preview" id="ch-preview" aria-hidden="true">
+                    <div class="crosshair-lines">
+                      <i class="ch ch--t"></i><i class="ch ch--r"></i><i class="ch ch--b"></i><i class="ch ch--l"></i>
+                      <i class="chev chev--t"></i><i class="chev chev--r"></i><i class="chev chev--b"></i><i class="chev chev--l"></i>
+                      <span class="ch-ring"></span>
+                      <span class="ch-dot"></span>
+                    </div>
+                  </div>
+                  <span>Anteprima mirino</span>
+                </div>
+                <div class="ch-options">
+                  <div class="setting-row">
+                    <span>Forma</span>
+                    <div class="chip-row" id="crosshair-shapes" role="group" aria-label="Forma mirino">
+                      <button class="chip-option" data-shape="cross" type="button">Croce</button>
+                      <button class="chip-option" data-shape="dot" type="button">Punto</button>
+                      <button class="chip-option" data-shape="circle" type="button">Cerchio</button>
+                      <button class="chip-option" data-shape="chevron" type="button">Chevron</button>
+                    </div>
+                  </div>
+                  <div class="setting-row">
+                    <span>Colore</span>
+                    <div class="swatch-row" id="crosshair-colors">
+                      <button class="swatch" data-color="#f0f9ff" style="--c:#f0f9ff" type="button" aria-label="Bianco"></button>
+                      <button class="swatch" data-color="#6fe9ff" style="--c:#6fe9ff" type="button" aria-label="Ciano"></button>
+                      <button class="swatch" data-color="#ffd48a" style="--c:#ffd48a" type="button" aria-label="Ambra"></button>
+                      <button class="swatch" data-color="#62ffc6" style="--c:#62ffc6" type="button" aria-label="Verde"></button>
+                      <button class="swatch" data-color="#ff6ad5" style="--c:#ff6ad5" type="button" aria-label="Magenta"></button>
+                      <button class="swatch" data-color="#ff5a5a" style="--c:#ff5a5a" type="button" aria-label="Rosso"></button>
+                      <input id="set-ch-color" class="swatch swatch--custom" type="color" value="#f0f9ff" aria-label="Colore personalizzato" />
+                    </div>
+                  </div>
+                  <div class="setting-row">
+                    <label for="set-ch-size">Dimensione <output id="set-ch-size-val">1.00×</output></label>
+                    <input id="set-ch-size" type="range" min="0.6" max="1.8" step="0.05" value="1" />
+                  </div>
+                  <div class="setting-row">
+                    <label for="set-ch-opacity">Opacità <output id="set-ch-opacity-val">100%</output></label>
+                    <input id="set-ch-opacity" type="range" min="0.25" max="1" step="0.05" value="1" />
+                  </div>
+                </div>
+              </div>
+              <div class="setting-row setting-row--toggle"><span>Indicatore colpi a segno</span><button id="set-hitmarkers" class="toggle-switch" role="switch" aria-checked="true" type="button"><i></i></button></div>
+              <div class="setting-row setting-row--toggle"><span>Numeri danno</span><button id="set-damagenumbers" class="toggle-switch" role="switch" aria-checked="true" type="button"><i></i></button></div>
+              <div class="setting-row setting-row--toggle"><span>Kill feed</span><button id="set-killfeed" class="toggle-switch" role="switch" aria-checked="true" type="button"><i></i></button></div>
+            </section>
+          </div>
+          <div class="settings-foot">
+            <button id="btn-settings-reset" class="btn btn--ghost btn--sm" type="button">RIPRISTINA PREDEFINITI</button>
+            <button id="btn-settings-done" class="btn btn--primary btn--sm" type="button">SALVA E CHIUDI</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- HUD / TOUCH LAYOUT EDITOR -->
+      <div id="layout-editor" class="layout-editor" hidden>
+        <div class="layout-editor__backdrop" aria-hidden="true"></div>
+        <div class="layout-editor__top">
+          <div class="layout-editor__title">
+            <span class="eyebrow">EDITOR HUD</span>
+            <b>PERSONALIZZA CONTROLLI</b>
+          </div>
+          <div class="layout-presets" id="layout-presets" role="group" aria-label="Preset layout">
+            <button class="chip-option" data-preset="default" type="button">Default</button>
+            <button class="chip-option" data-preset="claw" type="button">Claw</button>
+            <button class="chip-option" data-preset="minimal" type="button">Minimal</button>
+            <button class="chip-option" data-preset="custom" type="button" disabled>Custom</button>
+          </div>
+          <div class="layout-editor__actions">
+            <button id="btn-layout-reset" class="chip-btn" type="button">RIPRISTINA</button>
+            <button id="btn-layout-done" class="btn btn--primary btn--sm" type="button">FATTO</button>
+          </div>
+        </div>
+        <div class="layout-editor__hint" id="layout-editor-hint">Trascina un controllo per spostarlo · toccalo per selezionarlo · usa i cursori per dimensione e trasparenza.</div>
+        <div class="layout-editor__bottom">
+          <div class="layout-items" id="layout-items" role="group" aria-label="Seleziona controllo"></div>
+          <div class="layout-props">
+            <span class="layout-prop-name" id="layout-prop-name">FUOCO</span>
+            <label class="layout-prop">Dimensione
+              <input id="layout-size" type="range" min="0.6" max="1.6" step="0.05" value="1" />
+              <output id="layout-size-val">1.00×</output>
+            </label>
+            <label class="layout-prop">Trasparenza
+              <input id="layout-opacity" type="range" min="0.25" max="1" step="0.05" value="1" />
+              <output id="layout-opacity-val">100%</output>
+            </label>
+            <button id="layout-hide" class="chip-btn" type="button" aria-pressed="false">NASCONDI</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- INTERACTIVE TUTORIAL -->
+      <div id="tutorial-overlay" class="tutorial-overlay" hidden>
+        <div class="tutorial-ring" id="tutorial-ring" aria-hidden="true"></div>
+        <div class="tutorial-card" role="status" aria-live="polite">
+          <div class="tutorial-top">
+            <span class="eyebrow" id="tutorial-eyebrow">TUTORIAL · 1/7</span>
+            <button id="btn-tutorial-skip" class="chip-btn chip-btn--small" type="button">SALTA</button>
+          </div>
+          <div class="tutorial-title" id="tutorial-title">MOVIMENTO</div>
+          <div class="tutorial-text" id="tutorial-text">Muoviti con W A S D.</div>
+          <div class="tutorial-keys" id="tutorial-keys"></div>
+          <div class="tutorial-dots" id="tutorial-dots"></div>
+        </div>
+      </div>
+
+      <!-- SCREEN TRANSITION VEIL + NETWORK / OFFLINE STATUS -->
+      <div id="transition-veil" class="transition-veil" aria-hidden="true">
+        <div class="transition-veil__mark">CINDERFALL</div>
+        <div class="transition-veil__label" id="transition-label"></div>
+      </div>
+      <div id="safe-probe" aria-hidden="true"></div>
+      <div id="net-banner" class="net-banner" role="status" hidden>MODALITÀ OFFLINE · I PROGRESSI RESTANO SALVATI IN LOCALE</div>
 
       <div id="rotate-overlay">
         <div class="rotate-phone" aria-hidden="true">

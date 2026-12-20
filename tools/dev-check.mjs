@@ -48,8 +48,8 @@ console.log('BOOT', JSON.stringify(await info(), null, 1));
 await page.screenshot({ path: path.join(OUT, `${mode}-menu.jpg`), type: 'jpeg', quality: 82 });
 
 if (mode !== 'menu') {
-  // Procedural campaign level snapshot.
-  await page.evaluate(() => window.__cinderfall.campaign());
+  // Procedural campaign level snapshot (skip the first-run tutorial for deterministic shots).
+  await page.evaluate(() => { const g = window.__cinderfall.game; g.setSetting('tutorialDone', true); window.__cinderfall.campaign(); });
   await page.waitForTimeout(1800);
   await page.screenshot({ path: path.join(OUT, `${mode}-campaign.jpg`), type: 'jpeg', quality: 82 });
   console.log('CAMPAIGN', JSON.stringify((await info()).state, null, 1));

@@ -71,8 +71,23 @@ async function startFiring(page, ms = 85) {
   await page.waitForTimeout(2300);
   await page.screenshot({ path: path.join(OUT, 'menu.jpg'), type: 'jpeg', quality: 88 });
 
-  // Start campaign from the real CTA, then stage Level 1 — Ember gameplay.
+  // Settings modal + WYSIWYG HUD editor.
+  await page.click('#btn-settings');
+  await page.waitForTimeout(450);
+  await page.screenshot({ path: path.join(OUT, 'settings.jpg'), type: 'jpeg', quality: 88 });
+  await page.click('#btn-open-layout');
+  await page.waitForTimeout(550);
+  await page.screenshot({ path: path.join(OUT, 'layout-editor.jpg'), type: 'jpeg', quality: 88 });
+  await page.click('#btn-layout-done');
+  await page.waitForTimeout(350);
+  await page.click('#btn-settings-close');
+  await page.waitForTimeout(300);
+
+  // Interactive tutorial (first run) then enter the campaign.
   await page.click('#btn-play');
+  await page.waitForTimeout(1500);
+  await page.screenshot({ path: path.join(OUT, 'tutorial.jpg'), type: 'jpeg', quality: 88 });
+  await page.evaluate(() => { const g = window.__cinderfall.game; g.setSetting('tutorialDone', true); window.__cinderfall.skipTutorial(); });
   await page.waitForTimeout(1700);
   await page.evaluate(() => {
     const g = window.__cinderfall.game;
@@ -215,6 +230,18 @@ async function startFiring(page, ms = 85) {
   await page.waitForFunction(() => !!window.__cinderfall);
   await page.waitForTimeout(2300);
   await page.screenshot({ path: path.join(OUT, 'mobile-menu.png'), type: 'png' });
+  // Settings + layout editor on touch (default 7-control layout).
+  await page.evaluate(() => window.__cinderfall.game.setSetting('tutorialDone', true));
+  await page.tap('#btn-settings');
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: path.join(OUT, 'mobile-settings.png'), type: 'png' });
+  await page.tap('#btn-open-layout');
+  await page.waitForTimeout(550);
+  await page.screenshot({ path: path.join(OUT, 'mobile-layout.png'), type: 'png' });
+  await page.tap('#btn-layout-done');
+  await page.waitForTimeout(350);
+  await page.tap('#btn-settings-close');
+  await page.waitForTimeout(300);
   await page.tap('#btn-play');
   await page.waitForTimeout(1900);
   await page.evaluate(() => {

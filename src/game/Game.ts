@@ -3,7 +3,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
-import { ARENA, ENEMIES, PLAYER, WAVE, WEAPONS } from './config';
+import { ARENA, DEFAULT_SETTINGS, ENEMIES, PLAYER, WAVE, WEAPONS } from './config';
 import type { CampaignProgress, EnemyKind, Records, Settings, WeaponConfig } from './config';
 import { loadAssets } from './assets';
 import type { LoadedAssets } from './assets';
@@ -198,13 +198,44 @@ interface Preset {
   bloomThreshold: number;
 }
 
-const PRESETS: Record<'high' | 'medium' | 'low', Preset> = {
+type PresetName = 'ultra' | 'high' | 'medium' | 'low';
+
+const PRESETS: Record<PresetName, Preset> = {
+  ultra: { maxDpr: 2.0, mobileDpr: 1.6, shadowMap: 2048, mobileShadow: 2048, bloom: true, bloomStrength: 0.34, bloomRadius: 0.46, bloomThreshold: 0.94 },
   high: { maxDpr: 1.75, mobileDpr: 1.45, shadowMap: 2048, mobileShadow: 1024, bloom: true, bloomStrength: 0.28, bloomRadius: 0.4, bloomThreshold: 0.97 },
   medium: { maxDpr: 0.95, mobileDpr: 1.12, shadowMap: 1024, mobileShadow: 1024, bloom: true, bloomStrength: 0.24, bloomRadius: 0.4, bloomThreshold: 0.97 },
   low: { maxDpr: 0.85, mobileDpr: 0.9, shadowMap: 512, mobileShadow: 512, bloom: false, bloomStrength: 0.24, bloomRadius: 0.4, bloomThreshold: 0.95 },
 };
 
 const AUTO_SCALE = [1, 0.84, 0.72, 0.63, 0.63];
+
+interface TutorialStepDef {
+  id: 'move' | 'look' | 'fire' | 'switch' | 'aim' | 'reload' | 'dash';
+  title: string;
+  text: string;
+  keys: string[];
+  target?: string;
+}
+
+const TUTORIAL_DESKTOP: TutorialStepDef[] = [
+  { id: 'move', title: 'MOVIMENTO', text: 'Muoviti con W A S D (o le frecce). Il movimento non blocca mai la mira.', keys: ['W', 'A', 'S', 'D'] },
+  { id: 'look', title: 'VISUALE', text: 'Muovi il mouse per ruotare la visuale. Anche tenendo premuto il tasto di fuoco potrai continuare a mirare.', keys: ['MOUSE'] },
+  { id: 'fire', title: 'FUOCO', text: 'Tieni premuto il tasto sinistro per il fuoco automatico. Elimina il Segugio davanti a te.', keys: ['TASSO SX'] },
+  { id: 'switch', title: 'TRE ARMI', text: 'Premi 2 o 3 (oppure Q / rotellina) per cambiare arma al volo: Assault, Shotgun e Sniper sono sempre pronte.', keys: ['1', '2', '3', 'Q'], target: '.hud-weapon' },
+  { id: 'aim', title: 'MIRA PRECISA', text: "Tieni premuto il tasto destro per mirare: con lo Sniper attivi l'ottica 4.5×.", keys: ['TASSO DX'], target: '.hud-crosshair' },
+  { id: 'reload', title: 'RICARICA', text: 'Premi R per ricaricare il caricatore. Lo Shotgun rigenera i colpi col tempo.', keys: ['R'], target: '.hud-weapon' },
+  { id: 'dash', title: 'SCATTO', text: 'Premi Shift per uno scatto evasivo con un breve momento di invulnerabilità.', keys: ['SHIFT'], target: '.hud-dash' },
+];
+
+const TUTORIAL_TOUCH: TutorialStepDef[] = [
+  { id: 'move', title: 'JOYSTICK', text: 'Spingi lo stick sinistro per muoverti.', keys: ['STICK SX'], target: '#stick-zone' },
+  { id: 'look', title: 'VISUALE', text: 'Trascina un dito sullo schermo per ruotare la visuale: funziona anche mentre un altro dito tiene premuto FUOCO.', keys: ['TRASCINA'] },
+  { id: 'fire', title: 'FUOCO', text: 'Tieni premuto FUOCO per sparare. Elimina il Segugio davanti a te senza smettere di mirare.', keys: ['FUOCO'], target: '#btn-touch-fire' },
+  { id: 'switch', title: 'CAMBIA ARMA', text: 'Tocca ARMA per passare al volo tra Assault, Shotgun e Sniper.', keys: ['ARMA'], target: '#btn-touch-switch' },
+  { id: 'aim', title: 'MIRA', text: "Tieni premuto MIRA per la mira precisa e l'ottica dello Sniper.", keys: ['MIRA'], target: '#btn-touch-aim' },
+  { id: 'reload', title: 'RICARICA', text: 'Tocca RICARICA per riempire il caricatore.', keys: ['RICARICA'], target: '#btn-touch-reload' },
+  { id: 'dash', title: 'SCATTO', text: 'Tocca SCATTO per schivare con un breve scatto invulnerabile.', keys: ['SCATTO'], target: '#btn-touch-dash' },
+];
 
 export function detectTouch(): boolean {
   const params = new URLSearchParams(window.location.search);
@@ -225,6 +256,7 @@ const _enemyCenter = new THREE.Vector3();
 const _hitPoint = new THREE.Vector3();
 const _normal = new THREE.Vector3();
 const _tracerEnd = new THREE.Vector3();
+const _proj = new THREE.Vector3();
 
 export type GpuTier = 'low' | 'mid' | 'high';
 
@@ -285,6 +317,26 @@ export class Game {
   private fullscreenPseudo = false;
   private lastNativeFullscreen = false;
 
+  // session statistics (accuracy, damage, results screens)
+  private readonly stats = { shots: 0, hits: 0, damage: 0 };
+  private runStartTime = 0;
+  private wasReloading = false;
+
+  // tutorial state
+  private tutorialActive = false;
+  private tutorialReturn: 'campaign' | 'menu' = 'campaign';
+  private tutorialStep = 0;
+  private tutorialMoveStart = { x: 0, z: 0 };
+  private tutorialLookAccum = 0;
+  private tutorialAimHold = 0;
+  private tutorialKillBaseline = 0;
+  private tutorialFlags = { switch: false, reload: false, dash: false, jump: false };
+  private tutorialSteps: TutorialStepDef[] = TUTORIAL_DESKTOP;
+
+  // misc runtime flags
+  private lastHaptic = 0;
+  private online = true;
+
   // wave / run state
   private waveNumber = 1;
   private wavePlan: WavePlan = getWavePlan(1, false);
@@ -307,7 +359,7 @@ export class Game {
   private lastNow = 0;
   private menuTime = 0;
   private realTime = 0;
-  private presetName: 'high' | 'medium' | 'low' = 'high';
+  private presetName: PresetName = 'high';
   private preset: Preset = PRESETS.high;
   private bloomEnabled = true;
   private adaptiveStep = 0;
@@ -378,14 +430,28 @@ export class Game {
       onDashPressed: () => {
         if (this.mode !== 'playing') return;
         const mv = this.input.getMove();
-        this.player.tryDash(mv.x, mv.z);
+        const ok = this.player.tryDash(mv.x, mv.z);
+        if (ok) this.tutorialAction('dash');
       },
-      onJumpPressed: () => { if (this.mode === 'playing') this.player.jump(); },
-      onReloadPressed: () => { if (this.mode === 'playing') this.weapons.startReload(); },
-      onWeaponSwitch: (target) => { if (this.mode === 'playing') this.weapons.switchTo(target); },
+      onJumpPressed: () => {
+        if (this.mode !== 'playing') return;
+        const ok = this.player.jump();
+        if (ok) this.tutorialAction('jump');
+      },
+      onReloadPressed: () => {
+        if (this.mode !== 'playing') return;
+        this.weapons.startReload();
+        this.tutorialAction('reload');
+      },
+      onWeaponSwitch: (target) => {
+        if (this.mode !== 'playing') return;
+        const ok = this.weapons.switchTo(target);
+        if (ok) this.tutorialAction('switch');
+      },
       onLockLost: () => { if (this.mode === 'playing') this.pause(); },
     });
-    this.input.setSensitivity(settings.sensitivity);
+    this.applyLookSettings();
+    this.audio.setVolumes(settings.masterVolume, settings.musicVolume, settings.sfxVolume);
 
     this.weapons = new Weapons(this.camera, assets, {
       onFireShot: (cfg, dirs, muzzle) => this.onFireShot(cfg, dirs, muzzle),
@@ -393,7 +459,7 @@ export class Game {
       onReloadStart: (cfg) => this.audio.reload(cfg.id === 'sniper' ? 'sniper' : 'assault', cfg.reloadTime || 1.05),
       onEmptyClick: () => this.audio.empty(),
       onSwitchSound: () => this.audio.switchWeapon(),
-      onShellRecharged: () => { this.audio.switchWeapon(); },
+      onShellRecharged: () => { this.audio.reloadDone(); },
     });
 
     this.projectiles = new ProjectileSystem(this.world.scene, assets.textures.glow, this.effects, lowPower ? 12 : 18);
@@ -453,7 +519,41 @@ export class Game {
     });
     window.addEventListener('orientationchange', () => window.setTimeout(() => this.handleResize(), 150));
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden && this.mode === 'playing') this.pause();
+      if (document.hidden) {
+        if (this.mode === 'playing') this.pause();
+        this.input.releaseAll();
+        this.audio.suspend();
+      } else {
+        this.audio.resume();
+        this.ui.layout.apply();
+      }
+    });
+    window.addEventListener('pagehide', () => {
+      this.input.releaseAll();
+      this.persistProgressNow();
+      this.audio.suspend();
+    });
+    window.addEventListener('beforeunload', () => this.persistProgressNow());
+    // Page Lifecycle API (Chrome): freeze when the OS suspends the tab/app.
+    document.addEventListener('freeze' as unknown as keyof DocumentEventMap, (() => {
+      if (this.mode === 'playing') this.pause();
+      this.input.releaseAll();
+      this.audio.suspend();
+    }) as EventListener);
+    document.addEventListener('resume' as unknown as keyof DocumentEventMap, (() => {
+      this.audio.resume();
+    }) as EventListener);
+    // Connection loss is non-fatal for this local-first game: inform the player, keep progress safe.
+    this.online = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+    window.addEventListener('offline', () => {
+      this.online = false;
+      this.ui.setOffline(true);
+      this.ui.showToast('CONNESSIONE ASSENTE · MODALITÀ OFFLINE');
+    });
+    window.addEventListener('online', () => {
+      this.online = true;
+      this.ui.setOffline(false);
+      this.ui.showToast('CONNESSIONE RIPRISTINATA');
     });
     window.addEventListener('keydown', (e) => this.onGlobalKeyDown(e));
     const fsHandler = () => this.onFullscreenChange();
@@ -472,10 +572,9 @@ export class Game {
     document.addEventListener('click', (e) => {
       const target = e.target as Element | null;
       const btn = target?.closest('button');
-      if (!btn || btn.closest('#touch-controls')) return;
+      if (!btn || btn.closest('#touch-controls') || btn.closest('#layout-editor')) return;
       const skip = new Set([
         'btn-play', 'btn-arena', 'btn-retry', 'btn-restart-pause', 'btn-next-level',
-        'btn-quality', 'btn-quality-pause', 'btn-audio', 'btn-audio-pause', 'btn-hud-audio',
         'btn-fullscreen', 'btn-fullscreen-pause', 'btn-hud-fullscreen',
       ]);
       if (skip.has(btn.id)) return;
@@ -486,6 +585,8 @@ export class Game {
     this.applySizing();
     this.updateMenuCamera(0);
     this.lastNow = performance.now();
+    this.ui.setOffline(!this.online);
+    this.ui.syncSettings(settings);
     requestAnimationFrame(this.loop);
   }
 
@@ -511,7 +612,7 @@ export class Game {
   }
 
   // ============================================================ quality / sizing
-  private resolvePresetName(): 'high' | 'medium' | 'low' {
+  private resolvePresetName(): PresetName {
     if (this.settings.quality === 'auto') {
       if (this.gpuTier === 'low') return 'low';
       if (this.isTouch || this.gpuTier === 'mid') return 'medium';
@@ -536,12 +637,13 @@ export class Game {
 
   private effectiveShadow(): number {
     if (this.presetName === 'low') return 512;
-    if (this.presetName === 'medium' || this.lowPower) return 1024;
+    if (this.presetName === 'medium') return 1024;
+    if (this.lowPower && this.settings.quality === 'auto') return 1024;
     return 2048;
   }
 
   private get shadowInterval(): number {
-    return this.presetName === 'high' ? 1 : 2;
+    return this.presetName === 'high' || this.presetName === 'ultra' ? 1 : 2;
   }
 
   private applySizing(): void {
@@ -565,6 +667,7 @@ export class Game {
   private handleResize(): void {
     this.applySizing();
     if (this.mode === 'menu') this.updateMenuCamera(0);
+    this.ui.handleResize();
     if (this.isTouch && window.innerHeight > window.innerWidth && this.mode === 'playing') {
       this.pause();
     }
@@ -576,18 +679,12 @@ export class Game {
     this.preset = PRESETS[this.presetName];
     this.bloomEnabled = this.preset.bloom && !(this.settings.quality === 'auto' && this.adaptiveStep >= 4);
     this.applySizing();
-    this.world.applyQuality({
-      mode: this.settings.quality,
-      shadowMap: this.effectiveShadow(),
-      shadows: true,
-      bloom: this.bloomEnabled,
-      lowPower: this.lowPower,
-      brazierLights: this.isTouch ? 2 : 4,
-    }, Math.min(2, window.devicePixelRatio || 1));
+    this.refreshWorldShadows();
     this.bloomPass.enabled = this.bloomEnabled;
     this.bloomPass.strength = this.preset.bloomStrength;
     this.bloomPass.radius = this.preset.bloomRadius;
     this.bloomPass.threshold = this.preset.bloomThreshold;
+    this.finishPass.uniforms.uGrain.value = this.presetName === 'low' ? 0.012 : this.lowPower ? 0.018 : 0.028;
   }
 
   private refreshWorldShadows(): void {
@@ -621,6 +718,7 @@ export class Game {
     this.ui.setBoss(false, 0);
     this.ui.setObjective(false, '', 0, 0, false);
     this.ui.setScoped(false, '—');
+    this.wasReloading = false;
   }
 
   private useArenaEnvironment(): void {
@@ -629,9 +727,31 @@ export class Game {
     this.world.setEnvironment(null, 26);
   }
 
+  private resetStats(): void {
+    this.stats.shots = 0;
+    this.stats.hits = 0;
+    this.stats.damage = 0;
+  }
+
+  private accuracy(): number {
+    return this.stats.shots > 0 ? Math.max(0, Math.min(1, this.stats.hits / this.stats.shots)) : 0;
+  }
+
+  private persistProgressNow(): void {
+    try {
+      saveSettings(this.settings);
+      if (this.gameMode === 'level' && !this.tutorialActive && this.campaign.levelSeed > 0) {
+        saveCampaign(this.campaign);
+      }
+    } catch { /* storage can be unavailable */ }
+  }
+
   enterMenu(): void {
+    const fromGame = this.mode !== 'menu' && this.mode !== 'loading' && this.realTime > 2;
     this.mode = 'menu';
     this.gameMode = 'arena';
+    this.tutorialActive = false;
+    this.ui.hideTutorial();
     this.input.setEnabled(false);
     this.input.releasePointerLock();
     this.cleanupSession();
@@ -644,6 +764,7 @@ export class Game {
     this.ui.syncSettings(this.settings);
     this.ui.syncCampaign(this.campaign);
     this.ui.showMenu();
+    if (fromGame) this.ui.playTransition('MENU PRINCIPALE');
     this.menuTime = 0;
     this.camera.fov = 52;
     this.camera.updateProjectionMatrix();
@@ -654,6 +775,10 @@ export class Game {
   /** Starts (or continues) the procedural level-based campaign from the latest saved checkpoint. */
   startCampaign(): void {
     this.audio.unlock();
+    if (!this.settings.tutorialDone) {
+      this.startTutorial('campaign');
+      return;
+    }
     let campaign = loadCampaign();
     const hasCheckpoint = campaign.updatedAt > 0 && campaign.levelSeed > 0;
     if (!hasCheckpoint) {
@@ -676,6 +801,8 @@ export class Game {
     this.audio.setCombat(1);
     if (this.isTouch) this.requestMobileImmersive();
     this.cleanupSession();
+    this.tutorialActive = false;
+    this.ui.hideTutorial();
     this.gameMode = 'arena';
     this.useArenaEnvironment();
     this.score = 0;
@@ -687,12 +814,15 @@ export class Game {
     this.deathTimer = 0;
     this.heartbeatTimer = 0;
     this.lastGate = -1;
+    this.resetStats();
+    this.runStartTime = this.realTime;
     this.mode = 'playing';
     this.player.reset();
     this.weapons.reset();
     this.weapons.setVisible(true);
     this.ui.setScoped(false, '—');
     this.ui.showGameplay();
+    this.ui.playTransition('ARENA INFINITA');
     this.ui.setScore(0);
     this.ui.setHealth(this.player.health, PLAYER.maxHealth);
     this.ui.setDash(1, false);
@@ -703,37 +833,43 @@ export class Game {
     this.input.releaseAll();
     if (!this.isTouch) this.input.requestPointerLock();
     this.beginWave(1);
+    if (this.isTouch && window.innerHeight > window.innerWidth) this.pause();
   }
 
   /** Backwards-compatible name used by older debug helpers. */
   startRun(): void { this.startArena(); }
 
-  private startLevelRun(level: number, seed: number): void {
+  private startLevelRun(level: number, seed: number, opts: { tutorial?: boolean } = {}): void {
     const lv = Math.max(1, Math.floor(level));
     const finalSeed = (seed >>> 0) || makeLevelSeed(lv, 1);
+    const tutorial = !!opts.tutorial;
     this.audio.unlock();
-    this.audio.uiStart();
+    if (!tutorial) this.audio.uiStart();
     this.audio.setPaused(false);
-    this.audio.setCombat(1);
+    this.audio.setCombat(tutorial ? 0.25 : 1);
     if (this.isTouch) this.requestMobileImmersive();
     this.cleanupSession();
+    this.ui.hideTutorial();
     const plan = generateLevel(lv, finalSeed);
     this.gameMode = 'level';
     this.levelPlan = plan;
     this.levelIndex = lv;
     this.levelSeed = finalSeed;
-    // Save the checkpoint before play: current level, its procedural seed and checkpoint score.
-    this.campaign.currentLevel = lv;
-    this.campaign.checkpointLevel = lv;
-    this.campaign.levelSeed = finalSeed;
-    this.campaign.unlockedLevel = Math.max(this.campaign.unlockedLevel, lv);
-    saveCampaign(this.campaign);
+    this.tutorialActive = tutorial;
+    if (!tutorial) {
+      // Save the checkpoint before play: current level, its procedural seed and checkpoint score.
+      this.campaign.currentLevel = lv;
+      this.campaign.checkpointLevel = lv;
+      this.campaign.levelSeed = finalSeed;
+      this.campaign.unlockedLevel = Math.max(this.campaign.unlockedLevel, lv);
+      saveCampaign(this.campaign);
+    }
     this.setCollisionWorld(new LevelCollision(plan), plan);
     this.levelRuntime.build(plan);
     const extent = Math.max(plan.width, plan.height) * plan.cellSize * 0.5 + 3.5;
     this.world.setEnvironment(plan.theme, extent);
     this.world.setAccentPoints(plan.accentPoints, plan.theme);
-    this.score = this.campaign.totalScore;
+    this.score = tutorial ? 0 : this.campaign.totalScore;
     this.kills = 0;
     this.critHits = 0;
     this.comboKills = 0;
@@ -742,12 +878,14 @@ export class Game {
     this.deathTimer = 0;
     this.heartbeatTimer = 0;
     this.levelGroupIndex = 0;
-    this.levelGroupTimer = 0;
+    this.levelGroupTimer = tutorial ? -1e9 : 0;
     this.levelExitActive = false;
     this.levelStartScore = this.score;
     this.levelStartTime = this.realTime;
-    this.levelPrevBest = this.campaign.bestLevelScores[String(lv)] ?? 0;
+    this.runStartTime = this.realTime;
+    this.levelPrevBest = tutorial ? 0 : this.campaign.bestLevelScores[String(lv)] ?? 0;
     this.levelRuntime.setExitActive(false);
+    this.resetStats();
     this.mode = 'playing';
     this.player.resetAt(plan.start.x, plan.start.z, plan.start.yaw);
     this.weapons.reset();
@@ -759,10 +897,22 @@ export class Game {
     this.ui.setDash(1, false);
     this.ui.setCombo(1, false, 0);
     this.ui.setGameplayFx(0, false, false);
-    this.ui.setWave(lv, plan.totalEnemies, plan.totalEnemies, plan.hasBoss, 'LIVELLO');
-    this.ui.setObjective(true, 'ELIMINA I NEMICI', 0, 0, false);
     this.input.setEnabled(true);
     this.input.releaseAll();
+    if (tutorial) {
+      this.tutorialSteps = this.isTouch ? TUTORIAL_TOUCH : TUTORIAL_DESKTOP;
+      this.tutorialStep = 0;
+      this.enemies.clear();
+      this.ui.setWave(1, 0, 1, false, 'TUTORIAL');
+      this.ui.setObjective(false, '', 0, 0, false);
+      if (!this.isTouch) this.input.enableFallbackLook();
+      this.beginTutorialStep();
+      if (this.isTouch && window.innerHeight > window.innerWidth) this.pause();
+      return;
+    }
+    this.ui.setWave(lv, plan.totalEnemies, plan.totalEnemies, plan.hasBoss, 'LIVELLO');
+    this.ui.setObjective(true, 'ELIMINA I NEMICI', 0, 0, false);
+    this.ui.playTransition(`LIVELLO ${String(lv).padStart(2, '0')} · ${plan.theme.name}`);
     if (!this.isTouch) this.input.requestPointerLock();
     this.ui.showWaveBanner({
       eyebrow: plan.theme.name,
@@ -772,10 +922,15 @@ export class Game {
       duration: 2700,
     });
     this.audio.waveStart(plan.hasBoss);
+    if (this.isTouch && window.innerHeight > window.innerWidth) this.pause();
   }
 
   /** Restarts the current level (same checkpoint / seed) or the Arena depending on the active mode. */
   restartCurrent(): void {
+    if (this.tutorialActive) {
+      this.startTutorial(this.tutorialReturn);
+      return;
+    }
     if (this.gameMode === 'level') {
       this.campaign = loadCampaign();
       const level = Math.max(1, this.campaign.currentLevel);
@@ -793,6 +948,116 @@ export class Game {
     const lv = Math.max(1, this.campaign.currentLevel);
     const seed = this.campaign.levelSeed || makeLevelSeed(lv, 1);
     this.startLevelRun(lv, seed);
+  }
+
+  // ============================================================ interactive tutorial
+  startTutorial(returnTo: 'campaign' | 'menu' = 'menu'): void {
+    this.audio.unlock();
+    this.audio.uiClick();
+    this.tutorialReturn = returnTo;
+    this.campaign = loadCampaign();
+    this.startLevelRun(1, makeLevelSeed(1, 0x51f15e), { tutorial: true });
+  }
+
+  private currentTutorialStep(): TutorialStepDef {
+    return this.tutorialSteps[Math.min(this.tutorialStep, this.tutorialSteps.length - 1)];
+  }
+
+  private beginTutorialStep(): void {
+    const step = this.currentTutorialStep();
+    const plan = this.levelPlan;
+    this.tutorialMoveStart.x = this.player.x;
+    this.tutorialMoveStart.z = this.player.z;
+    this.tutorialLookAccum = 0;
+    this.tutorialAimHold = 0;
+    this.tutorialFlags = { switch: false, reload: false, dash: false, jump: false };
+    this.tutorialKillBaseline = this.kills;
+    this.player.health = PLAYER.maxHealth;
+    this.player.invuln = 999;
+    if (step.id === 'fire' && plan) {
+      // Reset the view down the start corridor and place a practice target in front of the player.
+      this.enemies.clear();
+      this.player.x = plan.start.x; this.player.z = plan.start.z; this.player.vx = 0; this.player.vz = 0;
+      this.player.yaw = plan.start.yaw; this.player.pitch = 0;
+      const fx = -Math.sin(plan.start.yaw); const fz = -Math.cos(plan.start.yaw);
+      this.enemies.spawn('stalker', plan.start.x + fx * 4.3, plan.start.z + fz * 4.3, {
+        hpMult: 0.9, speedMult: 0.75, damageMult: 0, boss: false,
+      });
+      this.tutorialKillBaseline = this.kills;
+    } else if (step.id !== 'fire') {
+      this.enemies.clear();
+    }
+    if (step.id === 'switch') this.weapons.switchTo('assault');
+    this.ui.showTutorialStep({ title: step.title, text: step.text, keys: step.keys, target: step.target }, this.tutorialStep, this.tutorialSteps.length);
+  }
+
+  private tutorialAction(action: 'switch' | 'reload' | 'dash' | 'jump'): void {
+    if (!this.tutorialActive || this.mode !== 'playing') return;
+    if (action === 'switch') this.tutorialFlags.switch = true;
+    else if (action === 'reload') this.tutorialFlags.reload = true;
+    else if (action === 'dash') this.tutorialFlags.dash = true;
+    else this.tutorialFlags.jump = true;
+  }
+
+  private updateTutorial(dt: number, look: { dx: number; dy: number }): boolean {
+    if (!this.tutorialActive) return true;
+    this.player.health = PLAYER.maxHealth;
+    this.player.invuln = Math.max(this.player.invuln, 1);
+    const step = this.currentTutorialStep();
+    let done = false;
+    switch (step.id) {
+      case 'move':
+        done = Math.hypot(this.player.x - this.tutorialMoveStart.x, this.player.z - this.tutorialMoveStart.z) > 1.0;
+        break;
+      case 'look':
+        this.tutorialLookAccum += Math.abs(look.dx) + Math.abs(look.dy);
+        done = this.tutorialLookAccum > 0.035;
+        break;
+      case 'fire':
+        done = this.kills > this.tutorialKillBaseline;
+        break;
+      case 'switch':
+        done = this.tutorialFlags.switch;
+        break;
+      case 'aim':
+        if (this.input.isAiming()) this.tutorialAimHold += dt; else this.tutorialAimHold = 0;
+        done = this.tutorialAimHold >= 0.25;
+        break;
+      case 'reload':
+        done = this.tutorialFlags.reload;
+        break;
+      case 'dash':
+        done = this.tutorialFlags.dash;
+        break;
+    }
+    if (!done) return true;
+    this.tutorialStep++;
+    if (this.tutorialStep >= this.tutorialSteps.length) {
+      this.finishTutorial();
+      return false;
+    }
+    this.audio.uiToggle(true);
+    this.haptic(12);
+    this.beginTutorialStep();
+    return true;
+  }
+
+  /** Ends the tutorial (completed or skipped), remembers it and continues into the campaign or menu. */
+  skipTutorial(): void { this.finishTutorial(); }
+
+  private finishTutorial(): void {
+    if (!this.tutorialActive) return;
+    this.tutorialActive = false;
+    this.ui.hideTutorial();
+    if (!this.settings.tutorialDone) {
+      this.settings.tutorialDone = true;
+      saveSettings(this.settings);
+      this.ui.syncSettings(this.settings);
+    }
+    this.audio.waveClear();
+    const back = this.tutorialReturn;
+    if (back === 'campaign') this.startCampaign();
+    else this.enterMenu();
   }
 
   private beginWave(wave: number): void {
@@ -871,6 +1136,7 @@ export class Game {
           : this.waveNumber <= 9
             ? 'I Custodi ricorderanno il tuo nome.'
             : 'Leggenda incompiuta. L’arena ti attende ancora.';
+      const acc = this.accuracy();
       this.ui.showGameOver({
         score: this.score,
         stageLabel: 'ONDATA',
@@ -878,6 +1144,8 @@ export class Game {
         kills: this.kills,
         crits: this.critHits,
         maxCombo: this.maxCombo,
+        accuracy: acc,
+        timeSeconds: this.realTime - this.runStartTime,
         badgeText: isRecord ? 'NUOVO RECORD' : null,
         subtitle,
         retryLabel: 'RICOMINCIA',
@@ -896,6 +1164,8 @@ export class Game {
         kills: this.kills,
         crits: this.critHits,
         maxCombo: this.maxCombo,
+        accuracy: this.accuracy(),
+        timeSeconds: this.realTime - this.levelStartTime,
         badgeText: 'CHECKPOINT SALVATO',
         subtitle,
         retryLabel: 'RICOMINCIA LIVELLO',
@@ -906,6 +1176,7 @@ export class Game {
   // ============================================================ input callbacks
   private onPlayerDamaged(amount: number, sx: number, sz: number, died: boolean): void {
     this.audio.hurt();
+    if (amount > 0) this.haptic([22, 26, 22], 180);
     // directional indicator relative to view
     const dx = sx - this.player.x;
     const dz = sz - this.player.z;
@@ -963,8 +1234,9 @@ export class Game {
     }
     if (e.repeat) return;
     if (e.target instanceof HTMLButtonElement) return; // let native button activation handle Enter/Space
+    if (this.ui.modalOpen) return; // settings / layout editor / manual handle their own keys
     if (e.code === 'Enter' || e.code === 'NumpadEnter') {
-      if (this.mode === 'menu' && !this.ui.controlsOpen) {
+      if (this.mode === 'menu') {
         e.preventDefault();
         this.startCampaign();
       } else if (this.mode === 'gameover') {
@@ -978,7 +1250,7 @@ export class Game {
         this.resume();
       }
     } else if (e.code === 'Escape') {
-      if (this.mode === 'paused' && !this.ui.controlsOpen) {
+      if (this.mode === 'paused') {
         e.preventDefault();
         this.resume();
       }
@@ -987,34 +1259,125 @@ export class Game {
 
   // ============================================================ meta actions (from UI)
   toggleAudio(): void {
-    this.settings.muted = !this.settings.muted;
-    saveSettings(this.settings);
-    if (!this.settings.muted) this.audio.unlock();
-    this.audio.setMuted(this.settings.muted);
-    this.ui.syncSettings(this.settings);
+    this.setSetting('muted', !this.settings.muted);
     this.ui.showToast(this.settings.muted ? 'AUDIO DISATTIVATO' : 'AUDIO ATTIVATO');
     if (!this.settings.muted) {
       this.audio.uiClick();
-      if (this.mode === 'playing' || this.mode === 'dying') this.audio.setCombat(this.mode === 'playing' ? 1 : 0.1);
-      else if (this.mode === 'menu') this.audio.setCombat(0);
+      this.syncCombatAudio();
     }
   }
 
-  cycleQuality(): void {
-    this.settings.quality = nextQuality(this.settings.quality);
+  private syncCombatAudio(): void {
+    if (this.settings.muted) return;
+    if (this.mode === 'playing') this.audio.setCombat(this.tutorialActive ? 0.25 : 1);
+    else if (this.mode === 'dying') this.audio.setCombat(0.1);
+    else if (this.mode === 'menu') this.audio.setCombat(0);
+  }
+
+  private applyLookSettings(): void {
+    this.input.setLookSettings({
+      sensitivityX: this.settings.sensitivityX,
+      sensitivityY: this.settings.sensitivityY,
+      acceleration: this.settings.acceleration,
+      invertY: this.settings.invertY,
+    });
+  }
+
+  /** Central settings mutation: persists, applies side effects and refreshes the UI controls. */
+  setSetting<K extends keyof Settings>(key: K, value: Settings[K]): void {
+    if (this.settings[key] === value) {
+      this.ui.syncSettings(this.settings);
+      return;
+    }
+    this.settings[key] = value;
+    saveSettings(this.settings);
+    switch (key) {
+      case 'quality':
+        this.applyQualitySettings(true);
+        break;
+      case 'muted':
+        if (!this.settings.muted) this.audio.unlock();
+        this.audio.setMuted(this.settings.muted);
+        this.syncCombatAudio();
+        break;
+      case 'masterVolume':
+      case 'musicVolume':
+      case 'sfxVolume':
+        this.audio.setVolumes(this.settings.masterVolume, this.settings.musicVolume, this.settings.sfxVolume);
+        break;
+      case 'sensitivityX':
+      case 'sensitivityY':
+      case 'acceleration':
+      case 'invertY':
+        this.applyLookSettings();
+        break;
+      case 'showFps':
+        if (!value && !this.showFps) this.ui.setFps(0, false);
+        break;
+      default:
+        break;
+    }
+    this.ui.syncSettings(this.settings);
+  }
+
+  resetSettings(): void {
+    const keepTutorial = this.settings.tutorialDone;
+    const defaults: Settings = { ...DEFAULT_SETTINGS, tutorialDone: keepTutorial };
+    (Object.keys(defaults) as Array<keyof Settings>).forEach((k) => {
+      (this.settings as unknown as Record<string, unknown>)[k] = defaults[k];
+    });
     saveSettings(this.settings);
     this.applyQualitySettings(true);
+    this.audio.setMuted(this.settings.muted);
+    this.audio.setVolumes(this.settings.masterVolume, this.settings.musicVolume, this.settings.sfxVolume);
+    this.applyLookSettings();
+    this.syncCombatAudio();
+    this.ui.syncSettings(this.settings);
+    this.ui.showToast('IMPOSTAZIONI RIPRISTINATE');
+  }
+
+  /** HUD/layout editor opened: gameplay input stays disabled and audio unlocks for UI feedback. */
+  onLayoutOpen(): void {
     this.audio.unlock();
     this.audio.uiClick();
-    this.ui.syncSettings(this.settings);
-    const label = this.settings.quality === 'auto' ? 'AUTO' : this.settings.quality === 'high' ? 'ALTA' : this.settings.quality === 'medium' ? 'MEDIA' : 'BASSA';
-    this.ui.showToast(`QUALITÀ · ${label}`);
+    if (this.mode === 'playing') this.pause();
+    this.input.setEnabled(false);
+    this.input.releasePointerLock();
+  }
+
+  onLayoutClose(): void {
+    this.audio.unlock();
+    this.audio.uiClick();
+    this.ui.layout.apply();
+  }
+
+  uiSound(): void {
+    this.audio.unlock();
+    this.audio.uiToggle();
+  }
+
+  cycleQuality(): void {
+    this.setSetting('quality', nextQuality(this.settings.quality));
+    this.audio.unlock();
+    this.audio.uiClick();
+    const labels: Record<string, string> = { auto: 'AUTO', low: 'LOW', medium: 'MEDIUM', high: 'HIGH', ultra: 'ULTRA' };
+    this.ui.showToast(`QUALITÀ · ${labels[this.settings.quality]}`);
   }
 
   setSensitivity(v: number): void {
-    this.settings.sensitivity = clamp(v, 0.4, 2);
-    saveSettings(this.settings);
-    this.input.setSensitivity(this.settings.sensitivity);
+    const c = clamp(v, 0.2, 3);
+    this.setSetting('sensitivityX', c);
+    this.setSetting('sensitivityY', c);
+  }
+
+  /** Haptic feedback helper (mobile only, when supported and enabled). */
+  private haptic(pattern: number | number[], minIntervalMs = 0): void {
+    if (!this.settings.haptics || !this.isTouch) return;
+    if (typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') return;
+    const now = performance.now();
+    if (minIntervalMs > 0 && now - this.lastHaptic < minIntervalMs) return;
+    this.lastHaptic = now;
+    try { navigator.vibrate(pattern); } catch { /* unsupported */ }
   }
 
   private nativeFullscreenActive(): boolean {
@@ -1192,9 +1555,9 @@ export class Game {
     _origin.copy(this.camera.position);
     this.camera.getWorldDirection(_dir);
 
-    if (cfg.audioName === 'assault') this.audio.shootAssault();
-    else if (cfg.audioName === 'shotgun') this.audio.shootShotgun();
-    else this.audio.shootSniper();
+    if (cfg.audioName === 'assault') { this.audio.shootAssault(); this.haptic(6, 110); }
+    else if (cfg.audioName === 'shotgun') { this.audio.shootShotgun(); this.haptic(18, 160); }
+    else { this.audio.shootSniper(); this.haptic(30, 250); }
 
     const isAssault = cfg.id === 'assault';
     const isShotgun = cfg.id === 'shotgun';
@@ -1212,11 +1575,13 @@ export class Game {
     let anyHit = false;
     let anyCrit = false;
     let anyKilled = false;
+    this.stats.shots += dirs.length;
     for (let i = 0; i < dirs.length; i++) {
       const assist = this.isTouch && (!isShotgun || i === 0);
       const res = this.hitscan(_origin, dirs[i], cfg, _muzzle, assist, i === 0 ? 1.0 : 0.35);
       if (res.enemyHit) {
         anyHit = true;
+        this.stats.hits += 1;
         if (res.crit) { anyCrit = true; this.critHits++; }
         if (res.killed) anyKilled = true;
       }
@@ -1224,6 +1589,7 @@ export class Game {
     if (anyHit) {
       this.ui.hitMarker(anyKilled ? 'kill' : anyCrit ? 'crit' : 'hit');
       this.audio.hit(anyCrit);
+      this.haptic(anyKilled ? [8, 18, 10] : 8, 45);
       if (anyKilled) this.audio.kill(comboMultiplier(this.comboKills));
     }
     this.enemies.flushDead();
@@ -1300,9 +1666,21 @@ export class Game {
       const res = hit.e.takeDamage(dmg, hit.crit, dx, dz, hx, hy, hz);
       enemyHit = true;
       if (hit.crit) critAny = true;
+      if (res.dealt > 0) {
+        this.stats.damage += res.dealt;
+        // Floating damage number projected from the hit point into viewport space.
+        _proj.set(hx, hy, hz).project(this.camera);
+        if (_proj.z < 1 && _proj.z > -1) {
+          const sx = (_proj.x * 0.5 + 0.5) * window.innerWidth;
+          const sy = (-_proj.y * 0.5 + 0.5) * window.innerHeight;
+          if (sx > -20 && sx < window.innerWidth + 20 && sy > -20 && sy < window.innerHeight + 20) {
+            this.ui.damageNumber(sx, sy, res.dealt, res.killed ? 'kill' : hit.crit ? 'crit' : 'normal');
+          }
+        }
+      }
       if (res.killed) {
         killedAny = true;
-        this.registerKill(hit.e, hit.crit, hx, hy, hz);
+        this.registerKill(hit.e, hit.crit, hx, hy, hz, cfg.short);
       }
     }
     if (!selected.length && staticHit) {
@@ -1330,7 +1708,7 @@ export class Game {
     return { enemyHit, crit: critAny, killed: killedAny };
   }
 
-  private registerKill(enemy: Enemy, crit: boolean, hitX: number, hitY: number, hitZ: number): void {
+  private registerKill(enemy: Enemy, crit: boolean, hitX: number, hitY: number, hitZ: number, weaponShort = this.weapons.currentConfig.short): void {
     this.kills++;
     this.comboKills++;
     this.comboTimer = WAVE.comboWindow;
@@ -1342,6 +1720,15 @@ export class Game {
     if (enemy.boss) this.ui.showToast('COLOSSO ALFA ELIMINATO');
     this.ui.setScore(this.score, true);
     this.ui.scorePop(`+${formatScore(gain)}${mult > 1 ? `  ×${mult}` : ''}`, crit ? 'crit' : 'score');
+    this.ui.addKillFeed({
+      weapon: weaponShort,
+      enemy: `${enemy.cfg.displayName}${enemy.boss ? ' ALFA' : ''}`,
+      score: gain,
+      crit,
+      combo: mult,
+      boss: enemy.boss,
+    });
+    this.haptic(enemy.boss ? [16, 30, 16, 30, 28] : [9, 18, 12], 60);
 
     // explosion at the enemy chest
     enemy.getCenter(_center);
@@ -1472,7 +1859,7 @@ export class Game {
 
   private updateLevel(dt: number): void {
     const plan = this.levelPlan;
-    if (!plan) return;
+    if (!plan || this.tutorialActive) return;
     this.levelGroupTimer += dt;
     if (this.levelGroupIndex < plan.spawnGroups.length) {
       const group = plan.spawnGroups[this.levelGroupIndex];
@@ -1538,7 +1925,8 @@ export class Game {
     this.input.releasePointerLock();
     this.audio.setPaused(false);
     this.audio.setCombat(0.12);
-    this.audio.waveClear();
+    this.audio.levelComplete();
+    this.haptic([18, 34, 18, 34, 40], 0);
     this.ui.clearWaveBanner();
     this.ui.setScoped(false, '—');
     this.ui.setBoss(false, 0);
@@ -1553,6 +1941,9 @@ export class Game {
       bonus,
       totalScore: this.score,
       kills: this.kills,
+      crits: this.critHits,
+      maxCombo: this.maxCombo,
+      accuracy: this.accuracy(),
       timeSeconds: this.realTime - this.levelStartTime,
       isRecord,
       nextLevel,
@@ -1651,6 +2042,13 @@ export class Game {
       moveSpeedRatio: this.player.getSpeed() / PLAYER.speed,
       time: this.realTime,
     });
+    const weaponState = this.weapons.getHudState();
+    if (this.wasReloading && !weaponState.reloading) {
+      this.audio.reloadDone();
+      this.haptic(10);
+    }
+    this.wasReloading = weaponState.reloading;
+    if (this.tutorialActive && !this.updateTutorial(dt, look)) return;
 
     // Sniper scope overlay + rangefinder (4.5x optic, 26° FOV handled by Player.aimFov).
     const scopeBlend = this.weapons.scopeBlend;
@@ -1711,7 +2109,10 @@ export class Game {
     this.effects.update(dt);
 
     // HUD
-    if (this.gameMode === 'level' && this.levelPlan) {
+    if (this.tutorialActive) {
+      this.ui.setWave(1, 0, 1, false, 'TUTORIAL');
+      this.ui.setObjective(false, '', 0, 0, false);
+    } else if (this.gameMode === 'level' && this.levelPlan) {
       const plan = this.levelPlan;
       const remaining = this.levelExitActive ? 0 : Math.max(0, plan.totalEnemies - this.kills);
       this.ui.setWave(this.levelIndex, remaining, plan.totalEnemies, plan.hasBoss, 'LIVELLO');
@@ -1720,12 +2121,12 @@ export class Game {
       const remaining = (this.spawnQueue.length - this.spawnIndex) + this.enemies.aliveCount;
       this.ui.setWave(this.waveNumber, remaining, this.wavePlan.total, this.wavePlan.hasBoss, 'ONDATA');
     }
-    const bossEnemy = this.enemies.enemies.find((e) => e.alive && e.boss);
+    const bossEnemy = this.tutorialActive ? undefined : this.enemies.enemies.find((e) => e.alive && e.boss);
     this.ui.setBoss(!!bossEnemy, bossEnemy ? bossEnemy.hp / bossEnemy.maxHp : 0);
     this.ui.setHealth(this.player.health, PLAYER.maxHealth);
     this.ui.setDash(this.player.dashReadyRatio, this.player.dashCooldown > 0);
     this.ui.setCombo(comboMultiplier(this.comboKills), this.comboTimer > 0 && this.comboKills > 0, this.comboTimer / WAVE.comboWindow);
-    this.ui.setWeapon(this.weapons.getHudState());
+    this.ui.setWeapon(weaponState);
     this.ui.setCrosshair(ctlAim, this.input.firing && this.player.alive, !this.player.alive || scoped);
     this.ui.setGameplayFx(this.player.hitFlash, this.player.isDashing, this.player.isLowHealth);
   }
@@ -1766,7 +2167,7 @@ export class Game {
     if (this.fpsWindow >= 0.5) {
       const fps = this.fpsFrames / this.fpsWindow;
       this.fpsAvg = this.fpsAvg * 0.45 + fps * 0.55;
-      if (this.showFps) this.ui.setFps(this.fpsAvg, this.mode === 'playing');
+      if (this.showFps || this.settings.showFps) this.ui.setFps(this.fpsAvg, this.mode === 'playing');
       if (this.mode === 'playing' && this.settings.quality === 'auto') {
         if (this.fpsAvg < 50) this.slowTime += this.fpsWindow;
         else this.slowTime = Math.max(0, this.slowTime - this.fpsWindow * 0.5);
@@ -1777,7 +2178,7 @@ export class Game {
           this.bloomPass.enabled = this.bloomEnabled;
           this.applySizing();
           this.refreshWorldShadows();
-          if (this.showFps) this.ui.setFps(this.fpsAvg, true);
+          if (this.showFps || this.settings.showFps) this.ui.setFps(this.fpsAvg, true);
         }
       }
       this.fpsWindow = 0;
@@ -1826,6 +2227,12 @@ export class Game {
       scoped: this.weapons.scopeBlend > 0.7,
       fov: this.camera.fov,
       fullscreen: this.isFullscreenActive(),
+      tutorial: { active: this.tutorialActive, step: this.tutorialStep, total: this.tutorialSteps.length, id: this.tutorialActive ? this.currentTutorialStep().id : null },
+      stats: { shots: this.stats.shots, hits: this.stats.hits, damage: Math.round(this.stats.damage), accuracy: this.accuracy() },
+      settings: { ...this.settings },
+      layout: this.ui.layout.getLayout(),
+      modalOpen: this.ui.modalOpen,
+      online: this.online,
       campaign: {
         currentLevel: this.campaign.currentLevel,
         checkpointLevel: this.campaign.checkpointLevel,
@@ -1878,7 +2285,7 @@ export class Game {
     for (const e of this.enemies.enemies) {
       if (e.alive) {
         e.takeDamage(99999, false, 0, 1, e.x, 1, e.z);
-        this.registerKill(e, false, e.x, 1, e.z);
+        this.registerKill(e, false, e.x, 1, e.z, this.weapons.currentConfig.short);
       }
     }
     this.enemies.flushDead();
